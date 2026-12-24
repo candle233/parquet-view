@@ -1,0 +1,215 @@
+{
+  "manifestVersion": 2,
+  "id": "data-workbench",
+  "name": "数据工作台",
+  "version": "0.1.0",
+  "description": "用 DuckDB SQL 查询工作区里的数据文件，分页查看结果。",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "terminal:read"
+    }
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "query-editor",
+        "title": "数据查询",
+        "extensions": [
+          ".duck.sql"
+        ],
+        "entry": "editor/main.ts",
+        "frame": "isolated"
+      },
+      {
+        "id": "query-editor-sql",
+        "title": "数据查询",
+        "extensions": [
+          ".sql"
+        ],
+        "entry": "editor/main.ts",
+        "priority": "option",
+        "frame": "isolated"
+      },
+      {
+        "id": "data-file-parquet",
+        "title": "数据文件",
+        "extensions": [
+          ".parquet",
+          ".parq",
+          ".pq"
+        ],
+        "entry": "editor/file-main.ts",
+        "contentKind": "bytes",
+        "frame": "isolated"
+      },
+      {
+        "id": "data-file-text",
+        "title": "数据文件",
+        "extensions": [
+          ".csv",
+          ".tsv",
+          ".json",
+          ".ndjson",
+          ".jsonl",
+          ".avro"
+        ],
+        "entry": "editor/file-main.ts",
+        "priority": "option",
+        "contentKind": "bytes",
+        "frame": "isolated"
+      },
+      {
+        "id": "data-file-db",
+        "title": "数据文件",
+        "extensions": [
+          ".sqlite",
+          ".sqlite3",
+          ".db",
+          ".duckdb",
+          ".ddb"
+        ],
+        "entry": "editor/file-main.ts",
+        "priority": "option",
+        "contentKind": "bytes",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "new-query",
+        "title": "新建数据查询",
+        "extension": ".duck.sql",
+        "template": "assets/new-query.duck.sql"
+      }
+    ],
+    "syntaxes": [
+      {
+        "id": "duck-sql",
+        "title": "DuckDB SQL",
+        "scopeName": "source.ducksql",
+        "path": "syntaxes/duck-sql.tmLanguage.json",
+        "configuration": "syntaxes/duck-sql.language-configuration.json",
+        "extensions": [
+          ".duck.sql"
+        ]
+      }
+    ],
+    "settings": [
+      {
+        "key": "language",
+        "title": "Interface language / 界面语言",
+        "description": "UI language for Data Workbench. Auto follows Orca. / 数据工作台界面语言，自动时跟随 Orca。",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "zh",
+          "en"
+        ],
+        "enumLabels": [
+          "Auto / 自动",
+          "中文",
+          "English"
+        ]
+      },
+      {
+        "key": "autoLimit",
+        "title": "Add a LIMIT automatically / 自动添加 LIMIT",
+        "description": "Cap a query that has no LIMIT of its own at \"Default row limit\", so a wide-open SELECT cannot flood the editor. / 为没有 LIMIT 的查询自动添加上限，防止全表查询撑爆内存。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "defaultLimit",
+        "title": "Default row limit / 默认行数上限",
+        "description": "Rows kept when a limit is added automatically. / 自动添加 LIMIT 时保留的行数。",
+        "type": "integer",
+        "default": 1000,
+        "minimum": 1,
+        "maximum": 1000000
+      },
+      {
+        "key": "pageSize",
+        "title": "Rows per page / 每页行数",
+        "description": "Rows fetched for one page of a result. A page is cut shorter when its text passes the transport limit. / 每页拉取的结果行数；超出传输上限时会自动缩短本页。",
+        "type": "integer",
+        "default": 100,
+        "minimum": 1,
+        "maximum": 5000
+      },
+      {
+        "key": "dateTimeFormat",
+        "title": "Date and time format / 日期时间格式",
+        "description": "ISO8601, or a DuckDB strftime format such as %Y-%m-%d %H:%M:%S, for DATE, TIME and TIMESTAMP columns. / DATE、TIME、TIMESTAMP 列的显示格式（ISO8601 或 DuckDB strftime）。",
+        "type": "string",
+        "default": "ISO8601",
+        "maxLength": 128
+      },
+      {
+        "key": "outputDateTimeFormatInUTC",
+        "title": "Show timestamps with a time zone in UTC / 以 UTC 显示带时区时间戳",
+        "description": "Off: show them in this computer’s local zone. / 关闭时按本机时区显示。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "engine",
+        "title": "Engine / 查询引擎",
+        "description": "Built-in: ships with the plugin, single-threaded, ~3 GiB memory. DuckDB CLI: multi-threaded with full system memory. / 内置引擎随插件自带（约 3 GiB 内存）；DuckDB CLI 支持多线程与更大内存。",
+        "type": "string",
+        "default": "wasm",
+        "enum": [
+          "wasm",
+          "cli"
+        ],
+        "enumLabels": [
+          "Built-in / 内置",
+          "DuckDB CLI"
+        ]
+      },
+      {
+        "key": "cliPath",
+        "title": "DuckDB CLI path / DuckDB CLI 路径",
+        "description": "The duckdb executable the CLI engine runs. Nothing is downloaded for you. / CLI 引擎使用的 duckdb 可执行文件路径；插件不会自动下载。",
+        "type": "string",
+        "default": "",
+        "maxLength": 1024
+      },
+      {
+        "key": "remoteCliPath",
+        "title": "DuckDB CLI on the remote machine / 远端主机 DuckDB CLI 路径",
+        "description": "Empty: auto-detect duckdb on that machine (~/.duckdb/cli/latest, ~/.local/bin, /usr/local/bin, /usr/bin, PATH). / 留空时在远端主机自动查找 duckdb。",
+        "type": "string",
+        "default": "",
+        "maxLength": 1024
+      },
+      {
+        "key": "exportDirectory",
+        "title": "Export folder / 导出目录",
+        "description": "Where exports too large for the save dialog are written. Empty: use the plugin folder. / 超过保存对话框上限的导出文件存放目录；留空则保存到插件目录。",
+        "type": "string",
+        "default": "",
+        "maxLength": 1024
+      }
+    ]
+  }
+}

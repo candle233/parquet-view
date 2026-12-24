@@ -1,0 +1,4 @@
+node_modules/
+.orca/
+# Written by browser-automation tools run from this folder; not part of the plugin.
+.playwright-mcp/

@@ -1,0 +1,191 @@
+{
+  "scopeName": "source.ducksql",
+  "name": "DuckDB SQL",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#dollar-strings"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#quoted-identifiers"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#parameters"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-dash.ducksql",
+          "match": "--.*$"
+        },
+        {
+          "name": "comment.block.ducksql",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "comment": "Single quotes are DuckDB strings. E'..' takes backslash escapes.",
+      "patterns": [
+        {
+          "name": "string.quoted.single.escape.ducksql",
+          "begin": "[eE]'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.ducksql",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.ducksql",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.ducksql",
+              "match": "''"
+            }
+          ]
+        }
+      ]
+    },
+    "dollar-strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.dollar.ducksql",
+          "begin": "\\$[A-Za-z_][A-Za-z0-9_]*\\$|\\$\\$",
+          "end": "\\$[A-Za-z_][A-Za-z0-9_]*\\$|\\$\\$"
+        }
+      ]
+    },
+    "quoted-identifiers": {
+      "patterns": [
+        {
+          "name": "variable.other.quoted.double.ducksql",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.ducksql",
+              "match": "\"\""
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.ducksql",
+          "match": "\\b0[xX][0-9a-fA-F]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.ducksql",
+          "match": "\\b\\d+(\\.\\d*)?([eE][+-]?\\d+)?\\b"
+        }
+      ]
+    },
+    "parameters": {
+      "patterns": [
+        {
+          "name": "variable.parameter.ducksql",
+          "match": "\\$\\d+|\\$[A-Za-z_][A-Za-z0-9_]*\\b|\\?"
+        }
+      ]
+    },
+    "functions": {
+      "comment": "A name called with parentheses, such as read_parquet('a.parquet') or count(*).",
+      "patterns": [
+        {
+          "name": "support.function.ducksql",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.ducksql",
+          "match": "(?i)\\b(BIGINT|HUGEINT|UHUGEINT|UBIGINT|SMALLINT|USMALLINT|TINYINT|UTINYINT|INTEGER|INT|UMINTEGER|DECIMAL|NUMERIC|DOUBLE|FLOAT|REAL|VARCHAR|TEXT|STRING|BPCHAR|CHAR|BOOLEAN|BOOL|DATE|TIME|TIMESTAMP|TIMESTAMPTZ|DATETIME|INTERVAL|BLOB|BYTEA|JSON|UUID|STRUCT|MAP|UNION|LIST|ARRAY|ROW|BIT|VARINT|ENUM|GEOMETRY)\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.ducksql",
+          "match": "(?i)\\b(SELECT|FROM|WHERE|GROUP|BY|ORDER|HAVING|LIMIT|OFFSET|JOIN|INNER|LEFT|RIGHT|FULL|OUTER|CROSS|NATURAL|LATERAL|ON|USING|AS|AND|OR|NOT|IN|IS|NULL|LIKE|ILIKE|RLIKE|REGEXP|SIMILAR|TO|BETWEEN|EXISTS|CASE|WHEN|THEN|ELSE|END|DISTINCT|ALL|UNION|EXCEPT|INTERSECT|WITH|RECURSIVE|QUALIFY|WINDOW|OVER|PARTITION|ROWS|RANGE|GROUPS|PRECEDING|FOLLOWING|CURRENT|ROW|EXCLUDE|PIVOT|UNPIVOT|VALUES|TABLE|SAMPLE|TABLESAMPLE|RESERVOIR|TOP|RETURNING)\\b"
+        },
+        {
+          "name": "keyword.other.ddl.ducksql",
+          "match": "(?i)\\b(CREATE|OR|REPLACE|TEMP|TEMPORARY|TABLE|VIEW|DROP|IF|ALTER|ADD|COLUMN|RENAME|TYPE|PRIMARY|KEY|FOREIGN|REFERENCES|DEFAULT|UNIQUE|CHECK|CONSTRAINT|INDEX|ATTACH|DETACH|DATABASE|SCHEMA|SEQUENCE|MACRO|FUNCTION|TRIGGER|COMMENT|EXCLUDE|INCLUDE)\\b"
+        },
+        {
+          "name": "keyword.other.dml.ducksql",
+          "match": "(?i)\\b(INSERT|INTO|UPDATE|SET|DELETE|MERGE|UPSERT|CONFLICT|DO|NOTHING|COPY|TO|FORMAT|HEADER|DELIMITER|QUOTE|ESCAPE|NULLSTR|PARTITION_BY|PARTITION|OVERWRITE|APPEND|WRITE_PARTITION_COLUMNS|ROW_GROUP_SIZE|COMPRESSION|ENCODING|FIELDSET|FORCE_NOT_NULL|UNION_BY_NAME|FILAMENT|SERDE)\\b"
+        },
+        {
+          "name": "keyword.other.statement.ducksql",
+          "match": "(?i)\\b(SET|RESET|PRAGMA|SHOW|DESCRIBE|DESC|SUMMARIZE|SUMMARISE|EXPLAIN|ANALYZE|ANALYSE|CALL|EXPORT|IMPORT|INSTALL|LOAD|BEGIN|COMMIT|ROLLBACK|TRANSACTION|CHECKPOINT|VACUUM|USE|EXCLUDE|FROM|ONLY)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.ducksql",
+          "match": "(?i)\\b(ISNULL|NOTNULL|TRUE|FALSE|UNKNOWN)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.comparison.ducksql",
+          "match": "=|<>|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.assignment.ducksql",
+          "match": ":=|="
+        },
+        {
+          "name": "keyword.operator.arithmetic.ducksql",
+          "match": "\\+|-|\\*|/|%"
+        },
+        {
+          "name": "keyword.operator.other.ducksql",
+          "match": "\\|\\||::|->>|->|#>>|#>|&|\\||\\^|~"
+        },
+        {
+          "name": "punctuation.separator.period.ducksql",
+          "match": "\\."
+        },
+        {
+          "name": "keyword.other.cast.ducksql",
+          "match": "(?i)\\bCAST\\b"
+        }
+      ]
+    }
+  }
+}
