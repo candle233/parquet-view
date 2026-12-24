@@ -1,6 +1,6 @@
 // A data file opened as itself: the frame gets its bytes, never its path, so the worker looks for
 // the workspace file of the same size and ends. This file holds what such a file means, without a
-// DOM, so it can be tested in Node; editor/datafile-view.ts draws it.
+// DOM, so it can be tested in Node; editor/file-opener.ts and editor/view.ts draw it.
 
 import { messages, type Locale } from './i18n'
 

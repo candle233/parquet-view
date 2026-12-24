@@ -51,7 +51,7 @@
       },
       {
         "id": "data-file-parquet",
-        "title": "数据文件",
+        "title": "数据查询",
         "extensions": [
           ".parquet",
           ".parq",
@@ -62,11 +62,20 @@
         "frame": "isolated"
       },
       {
-        "id": "data-file-text",
-        "title": "数据文件",
+        "id": "data-file-csv",
+        "title": "数据查询",
         "extensions": [
           ".csv",
-          ".tsv",
+          ".tsv"
+        ],
+        "entry": "editor/file-main.ts",
+        "contentKind": "bytes",
+        "frame": "isolated"
+      },
+      {
+        "id": "data-file-text",
+        "title": "数据查询",
+        "extensions": [
           ".json",
           ".ndjson",
           ".jsonl",
@@ -79,7 +88,7 @@
       },
       {
         "id": "data-file-db",
-        "title": "数据文件",
+        "title": "数据查询",
         "extensions": [
           ".sqlite",
           ".sqlite3",

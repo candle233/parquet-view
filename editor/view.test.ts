@@ -360,3 +360,73 @@ test('query editor view renders Chinese by default and switches live to English 
   assert.equal(root.querySelector('.dw-filter')!.placeholder, '筛选文件')
   assert.match(root.querySelector('.dw-sort')!.title, /按 region 排序/)
 })
+
+test('data-file mode exposes Save SQL, File Info, active tree row highlight, and bilingual contextual banners', () => {
+  installMiniDom()
+  let saveClicks = 0
+  const inspected: string[] = []
+  const pickedConflicts: string[] = []
+  let retried = 0
+  const view = createView(
+    noopActions({
+      saveSql: () => saveClicks++,
+      inspect: (file) => inspected.push(file.path)
+    }),
+    { pageSize: 100, locale: 'zh' }
+  )
+  const root = view.root as unknown as MiniElement
+  const saveBtn = root.querySelector('.dw-save-sql')!
+  const fileInfoBtn = root.querySelector('.dw-file-info')!
+  assert.equal(saveBtn.classList.contains('dw-hidden'), false)
+  assert.equal(saveBtn.textContent, '保存 SQL')
+  assert.equal(fileInfoBtn.classList.contains('dw-hidden'), true)
+
+  saveBtn.click()
+  assert.equal(saveClicks, 1)
+
+  const idleSnap: Snapshot = {
+    ...sampleSnapshot(),
+    phase: 'idle',
+    runId: null,
+    result: null,
+    page: { ...sampleSnapshot().page, status: 'empty', data: null }
+  }
+  view.render(idleSnap)
+
+  // Conflict banner renders choices and switches live to English.
+  view.setBanner({
+    kind: 'conflict',
+    matches: ['a/sales.parquet', 'b/sales.parquet'],
+    bytes: 4096,
+    pick: (p) => pickedConflicts.push(p)
+  })
+  assert.match(root.fullText(), /有多个文件匹配/)
+  view.setLocale('en')
+  assert.equal(saveBtn.textContent, 'Save SQL')
+  assert.match(root.fullText(), /Multiple files match/)
+  const choiceBtn = root.all().find((n) => n.tagName === 'button' && n.textContent === 'b/sales.parquet')!
+  assert.ok(choiceBtn)
+  choiceBtn.click()
+  assert.deepEqual(pickedConflicts, ['b/sales.parquet'])
+
+  // Error banner renders Retry button.
+  view.setBanner({ kind: 'error', message: '读取结构与元数据超时（超过 15 秒），请点击重试。', retry: () => retried++ })
+  assert.match(root.fullText(), /Reading schema and metadata timed out/)
+  const retryBtn = root.all().find((n) => n.tagName === 'button' && n.textContent === 'Retry')!
+  assert.ok(retryBtn)
+  retryBtn.click()
+  assert.equal(retried, 1)
+
+  // Active file reveals File Info button and highlights the row in the sidebar tree.
+  const active = { path: 'data/sales.parquet', kind: 'parquet' as const, size: 4096 }
+  view.setActiveFile(active)
+  assert.equal(fileInfoBtn.classList.contains('dw-hidden'), false)
+  assert.equal(fileInfoBtn.textContent, 'File Info')
+  assert.ok(root.querySelector('.dw-row-active'), 'opened file row is highlighted in sidebar')
+  fileInfoBtn.click()
+  assert.deepEqual(inspected, ['data/sales.parquet'])
+
+  // Running a query automatically clears any pre-query banner.
+  view.render(sampleSnapshot())
+  assert.equal(root.querySelector('.dw-banner'), null)
+})

@@ -9,8 +9,10 @@ its own when a document opens.
 
 ![A query document, drawn by Orca](docs/shot-query.png)
 
-You can also open a **`.parquet`** file (or a `.csv`, `.tsv`, `.ndjson` or `.avro` file, through the
-view toggle) and see its schema, Parquet metadata and first rows without writing SQL.
+You can also open a **`.parquet`**, **`.csv`**, or **`.tsv`** file directly (or `.json`, `.ndjson`,
+`.jsonl`, `.avro`, `.sqlite`, `.duckdb` through the view toggle) to land straight in the full query
+workbench with a pre-filled auto-limited `SELECT *` query, live results, file metadata (`File Info`),
+and a `Save SQL` button — without ever modifying the underlying data file.
 
 ## What it does
 

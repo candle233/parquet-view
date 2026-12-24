@@ -65,6 +65,10 @@ export interface Messages {
   autoLimitTitle: string
   engine: string
   engineTitle: string
+  saveSql: string
+  saveSqlTitle: string
+  fileInfoBtn: string
+  fileInfoTitle: string
   searchPlaceholder: string
   searchAria: string
   filterColumnAria: string
@@ -198,6 +202,8 @@ export interface Messages {
   noticeSshSaveFailed(error: string): string
   noticeSshDeleteFailed(error: string): string
   noticeBackLocal: string
+  noticeFileOpened(path: string): string
+  noticeFileReloaded(path: string): string
   bootErrorQuery(error: string): string
 
   // Autocomplete
@@ -214,6 +220,7 @@ export interface Messages {
   fileInspecting: string
   fileConflictTitle: string
   fileConflictBody(count: number, size: string): string
+  fileConflictHint: string
   fileSelectTable: string
   filePreviewHeading: string
   fileRowsError(error: string): string
@@ -308,6 +315,10 @@ const ZH: Messages = {
   autoLimitTitle: '给没有 LIMIT 的查询加一个 LIMIT，避免一条全表 SELECT 撑爆内存',
   engine: '引擎',
   engineTitle: '查看或更改这个工作区用的查询引擎',
+  saveSql: '保存 SQL',
+  saveSqlTitle: '将当前 SQL 另存为 .duck.sql 查询文档（不会修改原数据文件）',
+  fileInfoBtn: '文件信息',
+  fileInfoTitle: '查看当前数据文件的结构与元数据（如 Parquet 行组、SQLite 表）',
   searchPlaceholder: '全局搜索结果行',
   searchAria: '在结果的所有行中搜索',
   filterColumnAria: '筛选列',
@@ -457,6 +468,8 @@ const ZH: Messages = {
   noticeSshSaveFailed: (error) => `保存 SSH 配置失败：${error}`,
   noticeSshDeleteFailed: (error) => `删除 SSH 配置失败：${error}`,
   noticeBackLocal: '已切回本地工作区。',
+  noticeFileOpened: (path) => `已打开 ${path}（编辑 SQL 不会修改原数据文件）。`,
+  noticeFileReloaded: (path) => `文件已从磁盘更新：${path}`,
   bootErrorQuery: (error) => `数据工作台无法启动：${error}`,
 
   completionsAria: '代码补全',
@@ -471,6 +484,7 @@ const ZH: Messages = {
   fileInspecting: '正在读取结构与元数据…',
   fileConflictTitle: '有多个文件匹配',
   fileConflictBody: (count, size) => `这个工作区里有 ${count} 个 ${size} 的文件，大小和首尾都相同。`,
+  fileConflictHint: '选择下方任意一个路径，立即在上方查询编辑器中打开并查询：',
   fileSelectTable: '选择数据表',
   filePreviewHeading: '数据预览（按 LIMIT 分批读取）',
   fileRowsError: (error) => `无法读取这些行：${error}`,
@@ -564,6 +578,10 @@ const EN: Messages = {
   autoLimitTitle: 'Add a LIMIT to queries without one so a full-table SELECT cannot exhaust memory',
   engine: 'Engine',
   engineTitle: 'View or change the query engine for this workspace',
+  saveSql: 'Save SQL',
+  saveSqlTitle: 'Save current SQL as a .duck.sql query document (does not modify the data file)',
+  fileInfoBtn: 'File Info',
+  fileInfoTitle: 'Inspect schema and metadata of this data file (e.g. Parquet row groups, SQLite tables)',
   searchPlaceholder: 'Search all result rows',
   searchAria: 'Search across all result rows',
   filterColumnAria: 'Filter column',
@@ -713,6 +731,8 @@ const EN: Messages = {
   noticeSshSaveFailed: (error) => `Could not save SSH profile: ${error}`,
   noticeSshDeleteFailed: (error) => `Could not delete SSH profile: ${error}`,
   noticeBackLocal: 'Switched back to local workspace.',
+  noticeFileOpened: (path) => `Opened ${path} (editing SQL will not modify the data file).`,
+  noticeFileReloaded: (path) => `Reloaded from disk: ${path}`,
   bootErrorQuery: (error) => `Data Workbench could not start: ${error}`,
 
   completionsAria: 'Completions',
@@ -727,6 +747,7 @@ const EN: Messages = {
   fileInspecting: 'Reading schema and metadata…',
   fileConflictTitle: 'Multiple files match',
   fileConflictBody: (count, size) => `Found ${count} files of ${size} in this workspace with identical size and head/tail bytes.`,
+  fileConflictHint: 'Pick one of the matching paths below to open and query it right away:',
   fileSelectTable: 'Select table',
   filePreviewHeading: 'Data preview (LIMIT-paged)',
   fileRowsError: (error) => `Could not read rows: ${error}`,

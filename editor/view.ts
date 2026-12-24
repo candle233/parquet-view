@@ -14,8 +14,10 @@ import type {
   SshSource
 } from '../src/protocol'
 import type { Snapshot } from './controller'
+import { MAX_DIRECT_BYTES } from './datafile'
 import type { CellDetail } from './detail'
 import { cellDetail } from './detail'
+import { emptyLocateAnswer, type DataFileBanner } from './file-opener'
 import { cellText, formatBytes, formatCount, formatMs, isNumericType, kindLabel, workspaceChoiceLabel } from './format'
 import { localizeInspectTitle, localizeSshLabel, localizeWorkerMessage, messages, type Locale } from './i18n'
 import { buildTree, filterFiles, visibleRows } from './tree'
@@ -77,6 +79,8 @@ export interface ViewActions {
   deleteSsh(id: string): void
   /** Switches from an SSH target back to the local workspace. */
   backToLocal(): void
+  /** Saves the current SQL as a standalone .duck.sql file (shown when opened directly on a data file). */
+  saveSql?(): void
   /** Persists a UI language change triggered from the toolbar toggle. */
   setLanguage?(locale: Locale): void
 }
@@ -92,6 +96,10 @@ export interface View {
   render(snapshot: Snapshot): void
   /** Shows one sentence about what the editor just did, without touching the run's state. */
   notice(message: string): void
+  /** Highlights the directly-opened data file and enables the File Info shortcut. */
+  setActiveFile(file: DataFile | null): void
+  /** Displays or clears a contextual banner in the result pane (locating, conflict, too-large, etc.). */
+  setBanner(banner: DataFileBanner | null): void
   /** Shows one cell in a popup, in full. */
   showDetail(detail: CellDetail): void
   /** Shows a file's schema and metadata in the result area; `null` while it is being read. */
@@ -151,6 +159,8 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
         <label class="dw-check">
           <input type="checkbox" class="dw-autolimit" checked> <span class="dw-autolimit-label"></span>
         </label>
+        <button class="dw-btn dw-save-sql dw-hidden" data-act="save-sql"></button>
+        <button class="dw-btn dw-file-info dw-hidden" data-act="inspect-active"></button>
         <button class="dw-btn dw-engine dw-hidden" data-act="engine"></button>
         <span class="dw-status" aria-live="polite"></span>
         <div class="dw-lang-switch" role="group">
@@ -288,6 +298,12 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
   let lastEngineState: RemoteEngineOutput | null = null
   let lastDetailSource: { column: { name: string; type: string }; text: string } | null = null
   let sshBannerLabel: string | null = null
+  let activeFile: DataFile | null = null
+  let banner: DataFileBanner | null = null
+
+  const saveSqlButton = part<HTMLButtonElement>('.dw-save-sql')
+  saveSqlButton.classList.toggle('dw-hidden', actions.saveSql === undefined)
+  const fileInfoButton = part<HTMLButtonElement>('.dw-file-info')
 
   const applyStaticLocale = (): void => {
     const m = messages(locale)
@@ -320,6 +336,10 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     const engineBtn = part<HTMLButtonElement>('.dw-engine')
     engineBtn.textContent = m.engine
     engineBtn.title = m.engineTitle
+    saveSqlButton.textContent = m.saveSql
+    saveSqlButton.title = m.saveSqlTitle
+    fileInfoButton.textContent = m.fileInfoBtn
+    fileInfoButton.title = m.fileInfoTitle
 
     const langSwitch = part<HTMLElement>('.dw-lang-switch')
     langSwitch.setAttribute('aria-label', m.langSwitchAria)
@@ -420,7 +440,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
   const renderTree = (snapshot: Snapshot): void => {
     const m = messages(locale)
     const files = filterFiles(snapshot.files, filterText)
-    const key = `${locale}|${snapshot.root ?? ''}|${snapshot.filesLoading ? '1' : '0'}|${snapshot.files.length}|${filterText}`
+    const key = `${locale}|${activeFile?.path ?? ''}|${snapshot.root ?? ''}|${snapshot.filesLoading ? '1' : '0'}|${snapshot.files.length}|${filterText}`
     if (snapshot.files !== listed) {
       // A new listing: open what keeps the tree readable.
       listed = snapshot.files
@@ -435,7 +455,8 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     const rows = visibleRows(buildTree(files), (path) => expanded.has(path))
     const fragment = document.createDocumentFragment()
     for (const { node, depth } of rows) {
-      const row = el('div', 'dw-row')
+      const isActive = node.kind === 'file' && activeFile !== null && node.path === activeFile.path
+      const row = el('div', isActive ? 'dw-row dw-row-active' : 'dw-row')
       row.dataset.path = node.path
       row.dataset.kind = node.kind
       row.setAttribute('role', 'treeitem')
@@ -674,6 +695,62 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     result.append(wrap)
   }
 
+  /** Contextual banner shown when directly opening a data file needs locating, disambiguation, or fallback. */
+  const renderBanner = (activeBanner: DataFileBanner): void => {
+    const m = messages(locale)
+    const box = el('div', activeBanner.kind === 'error' ? 'dw-banner dw-banner-error' : 'dw-banner')
+    if (activeBanner.kind === 'searching') {
+      box.append(el('div', 'dw-banner-title', m.fileSearchingTitle), el('p', 'dw-banner-body', m.fileSearchingBody))
+    } else if (activeBanner.kind === 'too-large') {
+      box.append(
+        el('div', 'dw-banner-title', m.fileTooLargeTitle),
+        el('p', 'dw-banner-body', m.fileTooLargeBody(formatBytes(activeBanner.bytes), formatBytes(MAX_DIRECT_BYTES))),
+        el('p', 'dw-banner-hint', m.fileTooLargeHint)
+      )
+    } else if (activeBanner.kind === 'unlocated') {
+      const problem = emptyLocateAnswer(activeBanner.bytes, activeBanner.located, locale)
+      box.append(
+        el('div', 'dw-banner-title', problem.title),
+        el('p', 'dw-banner-body', problem.body),
+        el('p', 'dw-banner-hint', problem.hint)
+      )
+    } else if (activeBanner.kind === 'choose-workspace') {
+      box.append(el('div', 'dw-banner-title', m.fileChooseWorkspaceTitle), el('p', 'dw-banner-body', m.fileChooseWorkspaceBody))
+      const list = el('div', 'dw-choice-list')
+      for (const choice of activeBanner.choices) {
+        const btn = el('button', 'dw-btn dw-choice', `${workspaceChoiceLabel(choice.name, choice.path)} · ${choice.path}`)
+        btn.title = choice.path
+        btn.addEventListener('click', () => activeBanner.pick(choice.id))
+        list.append(btn)
+      }
+      box.append(list)
+    } else if (activeBanner.kind === 'conflict') {
+      box.append(
+        el('div', 'dw-banner-title', m.fileConflictTitle),
+        el('p', 'dw-banner-body', m.fileConflictBody(activeBanner.matches.length, formatBytes(activeBanner.bytes))),
+        el('p', 'dw-banner-hint', m.fileConflictHint)
+      )
+      const list = el('div', 'dw-choice-list')
+      for (const match of activeBanner.matches) {
+        const btn = el('button', 'dw-btn dw-choice', match)
+        btn.addEventListener('click', () => activeBanner.pick(match))
+        list.append(btn)
+      }
+      box.append(list)
+    } else {
+      box.append(
+        el('div', 'dw-banner-title', m.fileUnreadableTitle),
+        el('pre', 'dw-error-message', localizeWorkerMessage(activeBanner.message, locale))
+      )
+      const list = el('div', 'dw-choice-list')
+      const retryBtn = el('button', 'dw-btn', m.retry)
+      retryBtn.addEventListener('click', () => activeBanner.retry())
+      list.append(retryBtn)
+      box.append(list)
+    }
+    result.append(box)
+  }
+
   // Built again only when what it shows changed, so a box the person is typing in keeps its place.
   let resultKey = ''
   const renderResult = (snapshot: Snapshot): void => {
@@ -681,6 +758,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     const shown = snapshot.page
     const key = [
       locale,
+      banner ? `banner:${banner.kind}:${banner.kind === 'error' ? banner.message : ''}` : '',
       snapshot.phase,
       snapshot.runId,
       resultMode === 'schema'
@@ -716,6 +794,10 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
 
     if (inspecting) {
       renderInspect(inspecting.file, inspecting.answer)
+      return
+    }
+    if (banner && snapshot.phase === 'idle') {
+      renderBanner(banner)
       return
     }
     if (resultMode === 'schema' && snapshot.phase === 'done') {
@@ -1002,6 +1084,9 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     } else if (inspecting) {
       result.replaceChildren()
       renderInspect(inspecting.file, inspecting.answer)
+    } else if (banner) {
+      result.replaceChildren()
+      renderBanner(banner)
     }
     if (!part<HTMLElement>('.dw-engine-popup').classList.contains('dw-hidden') && lastEngineState) {
       renderEnginePopup(lastEngineState, false)
@@ -1030,6 +1115,10 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
       actions.setLanguage?.(next)
     } else if (act === 'run') actions.run()
     else if (act === 'cancel') actions.cancel()
+    else if (act === 'save-sql') actions.saveSql?.()
+    else if (act === 'inspect-active') {
+      if (activeFile) actions.inspect(activeFile)
+    }
     else if (act === 'refresh') actions.refresh()
     else if (act === 'toggle-side') {
       side.classList.toggle('dw-hidden')
@@ -1254,6 +1343,8 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
 
   const render = (snapshot: Snapshot): void => {
     last = snapshot
+    // Once a query runs or finishes, clear any pre-query file-opening banner.
+    if (banner !== null && snapshot.phase !== 'idle') banner = null
     renderTree(snapshot)
     renderSideNote(snapshot)
     renderStatus(snapshot)
@@ -1274,6 +1365,22 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     notice(message: string): void {
       noticed = message
       if (last) renderStatus(last)
+    },
+    setActiveFile(file: DataFile | null): void {
+      activeFile = file
+      fileInfoButton.classList.toggle('dw-hidden', file === null)
+      treeKey = ''
+      if (last) renderTree(last)
+    },
+    setBanner(next: DataFileBanner | null): void {
+      banner = next
+      resultKey = ''
+      if (last) {
+        renderResult(last)
+      } else {
+        result.replaceChildren()
+        if (next) renderBanner(next)
+      }
     },
     showDetail(detail: CellDetail): void {
       part<HTMLElement>('.dw-popup-title', popup).textContent = detail.title
