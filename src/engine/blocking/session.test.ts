@@ -109,35 +109,34 @@ const failure = async (promise: Promise<unknown>): Promise<SessionFailure> => {
 test('instantiates DuckDB with lossless Arrow casts, explicit limits, and connects', async () => {
   const { duck } = await harness()
   assert.equal(duck.instantiated, true)
-  assert.deepEqual(duck.statements, ["SET TimeZone = 'UTC'", "SET memory_limit = '3GiB'", 'SET threads = 1'])
+  // `SELECT TO_JSON(1)` loads the JSON extension once at startup: its first call costs ~110 ms,
+  // and every page projects rows through TO_JSON.
+  assert.deepEqual(duck.statements, ["SET TimeZone = 'UTC'", "SET memory_limit = '3GiB'", 'SET threads = 1', 'SELECT TO_JSON(1)'])
 })
 
-test('captures the final query into a numbered result table and reports its shape', async () => {
+test('captures the final query into a numbered result table in one pass and reports its shape', async () => {
   const { duck, session } = await harness()
   const answer = await run(session, 'SELECT 1 AS a, \'b\' AS b;')
   assert.deepEqual(
     { ...answer, elapsedMs: 0 },
     { op: 'run', rowCount: 3, columnCount: 2, columns: ['a', 'b'], types: ['INTEGER', 'VARCHAR'], statements: 'captured', truncated: false, limitKind: 'none', elapsedMs: 0 }
   )
-  assert.deepEqual(duck.statements.slice(4, 7), [
-    // As the query is written, so that its own ORDER BY is the one DuckDB keeps...
-    "CREATE TEMP TABLE dw_stage_r1 AS SELECT 1 AS a, 'b' AS b",
-    // ...and only then are the rows numbered, in that order.
-    'CREATE TEMP TABLE dw_r1 AS SELECT row_number() OVER () AS "__dw_row", * FROM dw_stage_r1',
-    'DROP TABLE dw_stage_r1'
+  assert.deepEqual(duck.statements.slice(5, 6), [
+    // Numbered in one CREATE TABLE ... AS: the rows are copied once, not through a staging table.
+    'CREATE TEMP TABLE dw_r1 AS SELECT row_number() OVER () AS "__dw_row", * FROM (SELECT 1 AS a, \'b\' AS b) AS "__dw_source"'
   ])
 })
 
 test('runs the statements before the last one plainly, in order, before capturing the last', async () => {
   const { duck, session } = await harness()
   await run(session, 'SET threads = 1; -- tune\nSELECT 42;')
-  assert.deepEqual(duck.statements.slice(3, 5), ["SET TimeZone = 'UTC'", 'SET threads = 1'])
+  assert.deepEqual(duck.statements.slice(4, 6), ["SET TimeZone = 'UTC'", 'SET threads = 1'])
 })
 
 test('sets the session time zone for every run', async () => {
   const { duck, session } = await harness()
   await run(session, 'SELECT 1', { timeZone: 'America/New_York' })
-  assert.equal(duck.statements[3], "SET TimeZone = 'America/New_York'")
+  assert.equal(duck.statements[4], "SET TimeZone = 'America/New_York'")
 })
 
 test('runs a statement without rows for its effect', async () => {
@@ -174,18 +173,13 @@ test('renames the columns when the result has duplicate names', async () => {
   assert.ok(pageSql().endsWith('ORDER BY "dw_c0" DESC, "__dw_row" ASC LIMIT 5 OFFSET 0) AS "__dw_page"'), pageSql())
 })
 
-test('captures a statement no table can be created from as written by selecting from it instead', async () => {
+test('captures a statement like SHOW by selecting from it inside the numbered wrapper', async () => {
   const { duck, session } = await harness()
-  duck.failNextCreate = new Error('Parser Error: syntax error at or near "SHOW"')
   const answer = await run(session, 'SHOW TABLES')
   assert.equal(answer.statements, 'captured')
-  assert.deepEqual(duck.statements.slice(4, 7), [
-    'CREATE TEMP TABLE dw_stage_r1 AS SHOW TABLES',
-    // The statement binds on its own, so it is the table creation that DuckDB could not parse.
-    'DESCRIBE SHOW TABLES',
+  assert.deepEqual(duck.statements.slice(5, 6), [
     'CREATE TEMP TABLE dw_r1 AS SELECT row_number() OVER () AS "__dw_row", * FROM (SHOW TABLES) AS "__dw_source"'
   ])
-  assert.equal(duck.statements.some((sql) => /FROM dw_stage_r1/.test(sql)), false, 'nothing was staged to number')
   assert.equal(duck.statements.some((sql) => /^DROP TABLE/.test(sql)), false, 'nothing was staged to drop')
 })
 
@@ -194,9 +188,9 @@ test('runs a statement plainly when neither form can be parsed', async () => {
   duck.failEverythingMatching = /^CREATE TEMP TABLE/
   const answer = await run(session, 'SELECT 1', { autoLimit: 5 })
   assert.equal(answer.statements, 'executed')
-  assert.deepEqual(duck.statements.slice(3), [
+  assert.deepEqual(duck.statements.slice(4), [
     "SET TimeZone = 'UTC'",
-    'CREATE TEMP TABLE dw_stage_r1 AS SELECT 1 LIMIT 6',
+    'CREATE TEMP TABLE dw_r1 AS SELECT row_number() OVER () AS "__dw_row", * FROM (SELECT 1 LIMIT 6) AS "__dw_source"',
     // The query alone binds, so the statements around it are what DuckDB could not parse.
     'DESCRIBE SELECT 1 LIMIT 5',
     'CREATE TEMP TABLE dw_r1 AS SELECT row_number() OVER () AS "__dw_row", * FROM (SELECT 1 LIMIT 6) AS "__dw_source"',
@@ -211,7 +205,11 @@ test('reports the query\'s own error unchanged, without trying anything else', a
   const error = await failure(run(session, 'SELECT FROM WHERE'))
   assert.equal(error.kind, 'sql')
   assert.equal(error.message, 'Parser Error: syntax error at or near "WHERE"')
-  assert.deepEqual(duck.statements.slice(3), ["SET TimeZone = 'UTC'", 'CREATE TEMP TABLE dw_stage_r1 AS SELECT FROM WHERE', 'DESCRIBE SELECT FROM WHERE'])
+  assert.deepEqual(duck.statements.slice(4), [
+    "SET TimeZone = 'UTC'",
+    'CREATE TEMP TABLE dw_r1 AS SELECT row_number() OVER () AS "__dw_row", * FROM (SELECT FROM WHERE) AS "__dw_source"',
+    'DESCRIBE SELECT FROM WHERE'
+  ])
 })
 
 test('points a binder error at the query text, without the DESCRIBE the check used', async () => {

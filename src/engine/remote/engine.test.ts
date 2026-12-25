@@ -95,7 +95,22 @@ case "$body" in
     exit 1
     ;;
 esac
-printf '%s' "$body" | grep -q '__dw_described' && { printf '{"c0":"id","c1":"INTEGER"}\\n{"c0":"name","c1":"VARCHAR"}\\n'; exit 0; }
+# A data file named in the query that does not exist: DuckDB's own "No files found" refusal.
+case "$body" in
+  *gone.parquet*)
+    printf 'IO Error: No files found that match the pattern "data/gone.parquet"\\n' >&2
+    exit 1
+    ;;
+esac
+printf '%s' "$body" | grep -q '__dw_described' && {
+  printf '{"c0":"id","c1":"INTEGER"}\\n{"c0":"name","c1":"VARCHAR"}\\n'
+  # When the script carries the count too (it asks for both in one command), answer the count
+  # after the separator row the engine splits on.
+  if printf '%s' "$body" | grep -q '__DW_RUN_SEP__'; then
+    printf '__DW_RUN_SEP__\\n{"c0":3}\\n'
+  fi
+  exit 0
+}
 printf '%s' "$body" | grep -q '__dw_page' && {
   # The page, then the count of the whole set, as the engine's one script asks for both.
   limit=$(printf '%s' "$body" | sed -n 's/.*LIMIT \\([0-9][0-9]*\\).*/\\1/p' | tail -n 1)

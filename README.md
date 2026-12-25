@@ -57,6 +57,17 @@ and cancel included.
 Measured on a 1 GiB Parquet file (50.6 M rows): `count(*)` 21 ms, a grouped aggregate 10 ms, but a
 full `ORDER BY` runs out of memory at the built-in engine's limit. That is what the CLI is for.
 
+The CLI engine keeps **one long-lived `duckdb -batch` process per editor tab** and materializes
+each query's result once into a temp table; paging, sorting, searching and export read that table
+instead of re-running the query. A page costs a few milliseconds (measured 3–7 ms locally, 25–65×
+faster than the earlier process-per-request design); a fresh process is warmed when a workspace's
+files are listed, so a tab's first query does not wait for a spawn. A query's pre-statements run as
+written; each subsequent command is wrapped in one transaction, so a failed statement rolls back
+instead of half-applying, and the session survives it (DuckDB aborts the transaction, prints the
+error, and the next command runs cleanly). The built-in engine's capture numbers rows in one
+`CREATE TEMP TABLE AS` instead of a staging copy, and loads the JSON extension at startup (~110 ms
+once) so a fresh tab's first page is not the one that pays for it.
+
 ## Workspaces on another machine
 
 A workspace on another machine holds its files **there**, so the query has to run there: the plugin
@@ -86,7 +97,10 @@ Both routes execute DuckDB where the data is; nothing is downloaded or installed
   own falls back to the setting, and an empty box means "look for it there". The local machine is
   unaffected either way: its engine is the built-in one or its own set CLI path.
 - Browsing, paging, sorting, search, the schema view and the file tree all work as they do locally:
-  the listing runs on that machine, and a page is the query re-run with LIMIT/OFFSET there.
+  the listing runs on that machine, and a page is the query re-run with LIMIT/OFFSET there. Each
+  command costs one terminal round trip (~350 ms measured on a LAN SSH host), so the run's shape and
+  count travel in one script, and a file's schema and Parquet metadata (file, row groups, key-value
+  pairs, physical schema) travel in one script as JSON rows — one round trip instead of ten.
 - **Remote SQLite** is read-only through the remote machine's Python 3 stdlib `sqlite3`, with no
   extra packages.
 - **Export writes on that machine**, because this one cannot open a file there. The editor says

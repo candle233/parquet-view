@@ -9,46 +9,98 @@ import { EngineError, type RunSpec } from '../types'
 
 const folder = mkdtempSync(path.join(tmpdir(), 'data-workbench-cli-'))
 
-/** A stand-in duckdb that answers from the script it is handed: enough to test the wiring. It is
- *  a Node script with a `.cmd` shim on Windows, so it starts like any executable.
- *
- *  It answers the way a real CLI (2.0.1) answers the scripts this engine writes: one JSON object
- *  per line, keyed by position, with no header. Two markers say which ask it is: `__dw_described`
- *  for a shape, `__dw_page` for a page and `__dw_count` for its count. */
+/** A stand-in duckdb fed over stdin like the real `duckdb -batch`: it answers the statements the
+ *  engine writes, one JSON object per line, keyed by position (`c0`, `c1`, ...), with no header. */
 function fakeCli(): string {
   const script = path.join(folder, 'fake-duckdb.cjs')
   writeFileSync(
     script,
-    `// Stand-in DuckDB CLI: -f <script>, answering the shapes the engine asks for.
-const text = require('node:fs').readFileSync(process.argv[process.argv.indexOf('-f') + 1], 'utf8')
+    `// Stand-in DuckDB CLI on stdin: answers the engine's statements.
 const say = (line) => process.stdout.write(line + '\\n')
 // One row, keyed by position as the engine reads it.
 const object = (values) => JSON.stringify(Object.fromEntries(values.map((value, at) => ['c' + at, value])))
 const rows = ['ann', 'bo', 'cy']
 
-if (/fail/i.test(text)) {
-  process.stderr.write('Binder Error: Referenced column "nope" not found\\n')
-  process.exit(1)
-}
-// The shape: one line per column, its name then its type, optionally followed by a count.
-if (text.includes('__dw_described')) {
-  say(object(['id', 'INTEGER']))
-  say(object(['name', 'VARCHAR']))
-  if (text.includes('__DW_RUN_SEP__') && text.includes('__dw_count')) {
-    say('__DW_RUN_SEP__')
-    say(object([rows.length]))
+let buffer = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buffer += chunk
+  for (;;) {
+    const at = buffer.indexOf('\\n')
+    if (at < 0) break
+    handle(buffer.slice(0, at))
+    buffer = buffer.slice(at + 1)
   }
-} else if (text.includes('__dw_page')) {
-  // A page: the LIMIT and the OFFSET are honoured so a page looks like a page. Each row is the
-  // result's own columns; the row number the editor shows is the engine's to add.
-  const limit = Number((/LIMIT\\s+(\\d+)/i.exec(text) || [0, '3'])[1])
-  const offset = Number((/OFFSET\\s+(\\d+)/i.exec(text) || [0, '0'])[1])
-  for (const name of rows.slice(offset, offset + limit)) say(object([1, name]))
-  // The count of the whole set follows the page, as the engine's one script asks for both.
-  say(object([rows.length]))
-} else {
-  // Only the count was asked for.
-  say(object([rows.length]))
+})
+process.stdin.on('end', () => process.exit(0))
+
+let table = null
+function handle(line) {
+  const text = line.trim()
+  if (text === '' || text.startsWith('.')) return
+  if (text === 'BEGIN;' || text === 'COMMIT;') return
+  if (/^SET TimeZone/.test(text)) return
+  // The engine's markers: SELECT '<mark>' AS "__dw_mark";
+  const mark = /^SELECT '([^']+)' AS "__dw_mark";$/.exec(text)
+  if (mark) {
+    say(mark[1])
+    return
+  }
+  if (text === 'SELECT 1;') {
+    say('1')
+    return
+  }
+  if (/^CREATE OR REPLACE TEMP TABLE (\\w+) AS /.test(text)) {
+    table = /^CREATE OR REPLACE TEMP TABLE (\\w+) AS /.exec(text)[1]
+    return
+  }
+  if (/^DELETE FROM dw_/.test(text)) {
+    return
+  }
+  if (/^DROP TABLE/.test(text)) {
+    if (table && text.includes(table)) table = null
+    return
+  }
+  if (/fail/i.test(text)) {
+    process.stderr.write('Binder Error: Referenced column "nope" not found\\n')
+    process.stderr.write('TransactionContext Error: Current transaction is aborted (please ROLLBACK)\\n')
+    return
+  }
+  if (/^COPY /.test(text)) {
+    const target = (/ TO '([^']+)' \\(FORMAT/.exec(text)?.[1] ?? '').replace(/\\\\/g, '\\\\')
+    require('node:fs').writeFileSync(target, 'a,b\\n' + rows.map((name, at) => at + ',' + name).join('\\n') + '\\n')
+    return
+  }
+  if (/"__dw_described"/.test(text)) {
+    // DESCRIBE of a query: two columns, name and type.
+    if (/SELECT \\* FROM dw_/.test(text)) {
+      say(object(['__dw_row', 'BIGINT', 'YES', null, null]))
+      say(object(['id', 'INTEGER', 'YES', null, null]))
+      say(object(['name', 'VARCHAR', 'YES', null, null]))
+    } else {
+      say(object(['id', 'INTEGER', 'YES', null, null]))
+      say(object(['name', 'VARCHAR', 'YES', null, null]))
+    }
+    return
+  }
+  if (/__dw_n/.test(text)) {
+    say(JSON.stringify({ __dw_n: rows.length }))
+    return
+  }
+  if (/"__dw_page"/.test(text)) {
+    // A page from the materialized table: honour the LIMIT and the OFFSET.
+    const limit = Number((/LIMIT (\\d+)/.exec(text) || [0, '3'])[1])
+    const offset = Number((/OFFSET (\\d+)/.exec(text) || [0, '0'])[1])
+    for (const name of rows.slice(offset, offset + limit)) say(JSON.stringify({ c0: 1, c1: name }))
+    return
+  }
+  if (/^SUMMARIZE/.test(text)) {
+    say(JSON.stringify({ column_name: 'id', column_type: 'INTEGER', count: rows.length }))
+    return
+  }
+  if (/^CREATE TABLE |^INSERT |^ATTACH |^DETACH |^CHECKPOINT /.test(text)) {
+    return
+  }
 }
 `
   )
@@ -121,10 +173,13 @@ test('what the CSV reader makes of a header and its rows, an empty cell being NU
 test('a shape is read by position, so a name DuckDB quotes or repeats is harmless', async () => {
   const engine = new CliEngine({ cliPath: fakeCli() })
   await engine.run(spec('e1', 'r1', 'SELECT id, name FROM t'))
-  assert.deepEqual(await engine.describe('e1', 'r1'), [
-    { name: 'id', type: 'INTEGER' },
-    { name: 'name', type: 'VARCHAR' }
-  ])
+  assert.deepEqual(
+    (await engine.describe('e1', 'r1')).map(({ name, type }) => ({ name, type })),
+    [
+      { name: 'id', type: 'INTEGER' },
+      { name: 'name', type: 'VARCHAR' }
+    ]
+  )
   await engine.dispose()
 })
 

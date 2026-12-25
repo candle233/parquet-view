@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import { LineDecoder, encodeLine } from './line-codec'
 import type { ChildAnswer, ChildAsk, ChildOp, ChildRequest, ChildResponse, ErrorKind } from './protocol'
 import {
@@ -13,6 +15,86 @@ import {
   type RunSpec,
   type SqlEngine
 } from '../types'
+
+/** An executable that can run the bundled child, and any environment it needs. */
+export interface ChildRuntime {
+  program: string
+  env?: Record<string, string>
+}
+
+export interface ChildRuntimeLookup {
+  /** Explicit executable from the engine options. */
+  node?: string
+  /** The executable running this code. */
+  execPath?: string
+  /** The folder the host app runs from (the Orca install folder). */
+  cwd?: string
+  /** The host app's resources folder, when Electron provides one. */
+  resourcesPath?: string
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  /** True inside a Bun-compiled binary, whose own executable cannot run a child script. */
+  bun?: boolean
+  exists?: (file: string) => boolean
+}
+
+/** Electron needs this to run as Node instead of opening a window; harmless for plain Node. */
+const ELECTRON_NODE_ENV = { ELECTRON_RUN_AS_NODE: '1' }
+
+const looksLikeElectron = (file: string): boolean => /(^|[\\/])(electron|orca)(\.exe)?$/i.test(file)
+
+/**
+ * Executables that can start the bundled child, best first.
+ *
+ * Inside Orca's Bun-compiled runtime `process.execPath` reports the path baked at build time
+ * (`C:\Users\IDEA\…\orca-runtime.exe`), which does not exist on the machine, and that runtime
+ * cannot run a script as a child either. The plugin host still runs from Orca's install folder,
+ * where the Electron binary can act as Node (`ELECTRON_RUN_AS_NODE=1`). Plain Node keeps using
+ * `process.execPath`, and a `node` on PATH is the last resort.
+ */
+export function childRuntimes(options: ChildRuntimeLookup = {}): ChildRuntime[] {
+  const exists = options.exists ?? ((file: string) => existsSync(file))
+  if (options.node !== undefined && options.node.trim() !== '') {
+    const program = options.node.trim()
+    return [looksLikeElectron(program) ? { program, env: ELECTRON_NODE_ENV } : { program }]
+  }
+  const platform = options.platform ?? process.platform
+  const execPath = options.execPath ?? process.execPath
+  const bun = options.bun ?? 'bun' in process.versions
+  const found: ChildRuntime[] = []
+  const add = (program: string | undefined, env?: Record<string, string>): void => {
+    if (program === undefined || program.trim() === '' || found.some((runtime) => runtime.program === program)) return
+    found.push(env === undefined ? { program } : { program, env })
+  }
+
+  // A normal Node or Electron worker can start the child with its own executable.
+  if (!bun && exists(execPath)) add(execPath, looksLikeElectron(execPath) ? ELECTRON_NODE_ENV : undefined)
+
+  const env = options.env ?? process.env
+  const names = platform === 'win32' ? ['Orca.exe'] : ['Orca', 'orca', 'electron']
+  const hostCandidates: string[] = []
+  const configured = env.ORCA_APP_EXECUTABLE?.trim()
+  if (configured) hostCandidates.push(configured)
+  if (options.resourcesPath) {
+    const resources = options.resourcesPath
+    if (platform === 'darwin') hostCandidates.push(path.join(path.dirname(path.dirname(resources)), 'MacOS', 'Orca'))
+    else for (const name of names) hostCandidates.push(path.join(path.dirname(resources), name))
+  }
+  let cwd = path.resolve(options.cwd ?? process.cwd())
+  for (let depth = 0; depth < 5; depth++) {
+    for (const name of names) hostCandidates.push(path.join(cwd, name))
+    const parent = path.dirname(cwd)
+    if (parent === cwd) break
+    cwd = parent
+  }
+  for (const candidate of hostCandidates) {
+    if (exists(candidate)) add(candidate, looksLikeElectron(candidate) ? ELECTRON_NODE_ENV : undefined)
+  }
+
+  // A plain Node on PATH still works when the host executable is not where expected.
+  add('node')
+  return found
+}
 
 export interface BlockingEngineOptions {
   /** The bundled child entry, e.g. `vendor/duckdb-child.cjs`. */
@@ -177,7 +259,7 @@ interface Standby {
  */
 export class BlockingEngine implements SqlEngine {
   readonly name = 'wasm'
-  private readonly node: string
+  private readonly runtimes: ChildRuntime[]
   private readonly spawnTimeoutMs: number
   private readonly requestTimeoutMs: number
   private readonly exportTimeoutMs: number
@@ -196,7 +278,7 @@ export class BlockingEngine implements SqlEngine {
 
   constructor(options: BlockingEngineOptions) {
     this.childPath = options.childPath
-    this.node = options.node ?? process.execPath
+    this.runtimes = childRuntimes({ node: options.node, env: options.env, cwd: process.cwd() })
     this.spawnTimeoutMs = options.spawnTimeoutMs ?? 30_000
     this.requestTimeoutMs = options.requestTimeoutMs ?? 60_000
     this.exportTimeoutMs = options.exportTimeoutMs ?? 600_000
@@ -214,16 +296,23 @@ export class BlockingEngine implements SqlEngine {
   }
 
   private async start(cwd: string): Promise<Child> {
-    const child = new Child(this.node, [this.childPath], cwd, this.env, this.log)
-    try {
-      const opened = await child.ask({ op: 'open' }, this.spawnTimeoutMs)
-      this.log?.(`engine ${opened.version} ready`)
-    } catch (error) {
-      await child.kill('dispose')
-      const reason = error instanceof EngineError && error.code !== 'engine-exited' ? error.message : String((error as Error).message)
-      throw new EngineError('engine', `Could not start the query engine. ${reason}`)
+    let lastError: EngineError | undefined
+    for (const runtime of this.runtimes) {
+      const env = runtime.env === undefined ? this.env : { ...this.env, ...runtime.env }
+      const child = new Child(runtime.program, [this.childPath], cwd, env, this.log)
+      try {
+        const opened = await child.ask({ op: 'open' }, this.spawnTimeoutMs)
+        if (runtime.program !== this.runtimes[0]?.program) this.log?.(`engine started with ${runtime.program}`)
+        this.log?.(`engine ${opened.version} ready`)
+        return child
+      } catch (error) {
+        await child.kill('dispose')
+        const reason = error instanceof EngineError && error.code !== 'engine-exited' ? error.message : String((error as Error).message)
+        lastError = new EngineError('engine', `Could not start the query engine. ${reason}`)
+        this.log?.(`could not start the query engine with ${runtime.program}: ${reason}`)
+      }
     }
-    return child
+    throw lastError ?? new EngineError('engine', 'Could not start the query engine. No usable Node.js runtime was found.')
   }
 
   async warm(cwd: string): Promise<void> {

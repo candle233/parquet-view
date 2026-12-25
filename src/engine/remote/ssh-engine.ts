@@ -585,7 +585,19 @@ export class SshEngine implements SqlEngine {
       await this.askDuck(spec.owner, spec.cwd, `${prefix}\n${plan.sql};`)
       return { rowCount: 0, columnCount: 0, columns: [], types: [], statements: 'executed', truncated: false, limitKind: 'none', elapsedMs: Date.now() - started }
     }
-    const described = parseRows(await this.askDuck(spec.owner, spec.cwd, `${prefix}\n${ROWS_MODE}\n${describeRow(plan.sql)};`))
+    // Shape and count travel as ONE script: every command costs a full round trip (measured
+    // ~350 ms on a LAN SSH host), so asking for both together halves the wait.
+    const countTarget = plan.limited ? plan.probeSql : plan.sql
+    const SEP = '__DW_RUN_SEP__'
+    const combined = await this.askDuck(
+      spec.owner,
+      spec.cwd,
+      `${prefix}\n${ROWS_MODE}\n${describeRow(plan.sql)};\nSELECT '${SEP}';\n${countRow(countTarget)};`
+    )
+    const splitAt = combined.indexOf(SEP)
+    const descPart = splitAt >= 0 ? combined.slice(0, splitAt) : combined
+    const countPart = splitAt >= 0 ? combined.slice(splitAt + SEP.length) : ''
+    const described = parseRows(descPart)
     if (described.length === 0) throw new EngineError('sql', 'The query returned no columns.')
     const meta: ColumnMeta[] = described.map(({ row }) => {
       const nullable = row[2] === null || row[2] === undefined ? undefined : String(row[2])
@@ -601,8 +613,7 @@ export class SshEngine implements SqlEngine {
     })
     const columns = meta.map((c) => c.name)
     const types = meta.map((c) => c.type)
-    const countTarget = plan.limited ? plan.probeSql : plan.sql
-    const counted = parseRows(await this.askDuck(spec.owner, spec.cwd, `${prefix}\n${ROWS_MODE}\n${countRow(countTarget)};`))
+    const counted = parseRows(countPart)
     const rawCount = Number(counted[0]?.row[0] ?? 0)
     const truncated = plan.limited && plan.appliedLimit !== undefined && rawCount > plan.appliedLimit
     const rowCount = truncated && plan.appliedLimit !== undefined ? plan.appliedLimit : rawCount
@@ -758,57 +769,99 @@ export class SshEngine implements SqlEngine {
         types: stored.types
       })
     }
+    // SUMMARIZE returns a table-name column named `column_name`; its rows travel as TO_JSON
+    // objects, so the shape and the statistics arrive in ONE round trip (~350 ms each over SSH).
     const sumSql = `SUMMARIZE SELECT * FROM (${stored.query}) AS "__dw_sum"`
-    const shape = parseRows(await this.askDuck(owner, this.target.path, `${stored.prefix}\n${ROWS_MODE}\nSELECT ${rowObjectOf(['#1'])} FROM (DESCRIBE ${sumSql}) AS "__dw_shape";`))
-    const names = shape.map(({ row }) => String(row[0] ?? ''))
-    if (names.length === 0) return { title: 'Summary Statistics', columns: [], rows: [] }
-    const refs = names.map((_n, at) => `#${String(at + 1)}`)
-    const printed = parseRows(await this.askDuck(owner, this.target.path, `${stored.prefix}\n${ROWS_MODE}\nSELECT ${rowObjectOf(refs)} FROM (${sumSql}) AS "__dw_src" LIMIT 5000;`))
-    return { title: 'Summary Statistics', columns: names, rows: printed.map(({ row }) => row.map(cellOf)) }
+    const printed = await this.askDuck(owner, this.target.path, `${stored.prefix}\n${ROWS_MODE}\nSELECT CAST(TO_JSON("__dw_s") AS VARCHAR) FROM (${sumSql}) AS "__dw_s" LIMIT 5000;`)
+    const objects: Record<string, unknown>[] = []
+    for (const line of printed.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('{')) continue
+      try {
+        const parsed = JSON.parse(trimmed) as unknown
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) objects.push(parsed as Record<string, unknown>)
+      } catch {
+        // skip a line that is not JSON
+      }
+    }
+    if (objects.length === 0) return { title: 'Summary Statistics', columns: [], rows: [] }
+    const names = Object.keys(objects[0])
+    return { title: 'Summary Statistics', columns: names, rows: objects.map((object) => names.map((name) => cellOf(object[name] ?? null))) }
   }
 
   async inspect(owner: string, cwd: string, file: string): Promise<{ schema: InspectTable; metadata: InspectTable[] }> {
     if (/\.(sqlite|sqlite3|db)$/i.test(file)) {
       return this.askRemoteSqlite<{ schema: InspectTable; metadata: InspectTable[] }>(owner, cwd, { op: 'inspect', db: file })
     }
-    const table = async (title: string, sql: string, limit: number, prefix = ''): Promise<InspectTable> => {
-      const head = prefix ? `${prefix}\n${ROWS_MODE}` : ROWS_MODE
-      const shape = parseRows(await this.askDuck(owner, cwd, `${head}\nSELECT ${rowObjectOf(['#1'])} FROM (DESCRIBE ${sql}) AS "__dw_shape";`))
-      const names = shape.map(({ row }) => String(row[0] ?? ''))
-      if (names.length === 0) return { title, columns: [], rows: [] }
-      const refs = names.map((_n, at) => `#${String(at + 1)}`)
-      const printed = parseRows(await this.askDuck(owner, cwd, `${head}\nSELECT ${rowObjectOf(refs)} FROM (${sql}) AS "__dw_src" LIMIT ${String(limit + 1)};`))
-      const rows = printed.slice(0, limit).map(({ row }) => row.map(cellOf))
-      return printed.length > limit ? { title, columns: names, rows, more: printed.length - limit } : { title, columns: names, rows }
-    }
-    if (/\.(duckdb|ddb)$/i.test(file)) {
-      const attach = `ATTACH ${literal(file)} AS "__dw_inspect_db" (READ_ONLY);`
-      const schema = await table(
-        'Columns',
-        `SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_catalog = '__dw_inspect_db' ORDER BY table_schema, table_name, ordinal_position`,
-        5000,
-        attach
-      )
-      const tables = await table(
-        'Tables',
-        `SELECT schema_name, table_name, estimated_size, column_count FROM duckdb_tables() WHERE database_name = '__dw_inspect_db' ORDER BY schema_name, table_name`,
-        500,
-        attach
-      )
-      return { schema, metadata: [tables] }
-    }
-    const schema = await table('Columns', `DESCRIBE SELECT * FROM ${inspectSourceSql(file)}`, 5000)
-    if (!/\.(parquet|parq|pq)$/i.test(file)) return { schema, metadata: [] }
+    // All inspection tables travel in ONE script as TO_JSON rows: one SSH round trip instead of
+    // two per table (measured ~350 ms per round trip; a Parquet file used to cost ten).
+    const isDb = /\.(duckdb|ddb)$/i.test(file)
+    const isParquet = /\.(parquet|parq|pq)$/i.test(file)
     const name = literal(file)
-    return {
-      schema,
-      metadata: [
-        await table('Parquet file', `SELECT * FROM parquet_file_metadata(${name})`, 20),
-        await table('Row groups', `SELECT * FROM parquet_metadata(${name})`, 200),
-        await table('Key-value metadata', `SELECT * FROM parquet_kv_metadata(${name})`, 50),
-        await table('Schema (physical)', `SELECT * FROM parquet_schema(${name})`, 1000)
-      ]
+    const specs: Array<{ title: string; sql: string; limit: number }> = isDb
+      ? [
+          {
+            title: 'Columns',
+            sql: `SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_catalog = '__dw_inspect_db' ORDER BY table_schema, table_name, ordinal_position`,
+            limit: 5000
+          },
+          {
+            title: 'Tables',
+            sql: `SELECT schema_name, table_name, estimated_size, column_count FROM duckdb_tables() WHERE database_name = '__dw_inspect_db' ORDER BY schema_name, table_name`,
+            limit: 500
+          }
+        ]
+      : isParquet
+        ? [
+            { title: 'Columns', sql: `DESCRIBE SELECT * FROM ${inspectSourceSql(file)}`, limit: 5000 },
+            { title: 'Parquet file', sql: `SELECT * FROM parquet_file_metadata(${name})`, limit: 20 },
+            { title: 'Row groups', sql: `SELECT * FROM parquet_metadata(${name})`, limit: 200 },
+            { title: 'Key-value metadata', sql: `SELECT * FROM parquet_kv_metadata(${name})`, limit: 50 },
+            { title: 'Schema (physical)', sql: `SELECT * FROM parquet_schema(${name})`, limit: 1000 }
+          ]
+        : [{ title: 'Columns', sql: `DESCRIBE SELECT * FROM ${inspectSourceSql(file)}`, limit: 5000 }]
+    const attach = isDb ? [`ATTACH ${name} AS "__dw_inspect_db" (READ_ONLY);`] : []
+    const detach = isDb ? ['DETACH "__dw_inspect_db";'] : []
+    const SEP = '__DW_INSPECT_SEP__'
+    const parts: string[] = [...attach, ROWS_MODE]
+    specs.forEach((spec, idx) => {
+      if (idx > 0) parts.push(`SELECT '${SEP}';`)
+      parts.push(`SELECT CAST(TO_JSON("__dw_t") AS VARCHAR) FROM (${spec.sql}) AS "__dw_t" LIMIT ${String(spec.limit + 1)};`)
+    })
+    parts.push(...detach)
+    const printed = await this.askDuck(owner, cwd, parts.join('\n'))
+    const buckets: string[][] = [[]]
+    for (const line of printed.split(/\r?\n/)) {
+      if (line.trim() === SEP) buckets.push([])
+      else buckets[buckets.length - 1].push(line)
     }
+    const parsed = specs.map((spec, idx): InspectTable => {
+      const objects: Record<string, unknown>[] = []
+      const columns: string[] = []
+      const seen = new Set<string>()
+      for (const raw of buckets[idx] ?? []) {
+        const trimmed = raw.trim()
+        if (!trimmed.startsWith('{')) continue
+        let object: unknown
+        try {
+          object = JSON.parse(trimmed)
+        } catch {
+          continue
+        }
+        if (object === null || typeof object !== 'object' || Array.isArray(object)) continue
+        const record = object as Record<string, unknown>
+        for (const key of Object.keys(record)) {
+          if (seen.has(key)) continue
+          seen.add(key)
+          columns.push(key)
+        }
+        objects.push(record)
+      }
+      const rows = objects.slice(0, spec.limit).map((record) => columns.map((column) => cellOf(record[column] ?? null)))
+      return objects.length > spec.limit ? { title: spec.title, columns, rows, more: objects.length - spec.limit } : { title: spec.title, columns, rows }
+    })
+    const [schema, ...metadata] = parsed
+    return { schema: schema ?? { title: 'Columns', columns: [], rows: [] }, metadata }
   }
 
   async exportRun(owner: string, runId: string, target: ExportTarget): Promise<{ bytes: number }> {

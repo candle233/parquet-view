@@ -411,11 +411,12 @@ test('SshEngine runs remote DuckDB and SQLite queries with LIMIT/OFFSET paging, 
       // Remote DuckDB SQL script
       const sql = decodeBase64Arg(shellScript)
       if (sql.includes('FROM (DESCRIBE ') && sql.includes('__dw_described')) {
-        return {
-          code: 0,
-          out: '{"c0":"id","c1":"BIGINT","c2":"NO","c3":null,"c4":null}\n{"c0":"val","c1":"DOUBLE","c2":"YES","c3":null,"c4":null}\n',
-          err: ''
+        let out = '{"c0":"id","c1":"BIGINT","c2":"NO","c3":null,"c4":null}\n{"c0":"val","c1":"DOUBLE","c2":"YES","c3":null,"c4":null}\n'
+        if (sql.includes('__DW_RUN_SEP__') && sql.includes('__dw_counted')) {
+          assert.ok(sql.includes('LIMIT 101'), `expected LIMIT 101 probe in SQL: ${sql}`)
+          out += '__DW_RUN_SEP__\n{"c0":101}\n'
         }
+        return { code: 0, out, err: '' }
       }
       if (sql.includes('__dw_counted') && !sql.includes('__dw_page')) {
         // Probe query asks LIMIT 101 -> return 101 to prove truncation detection!

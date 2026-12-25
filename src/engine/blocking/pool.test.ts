@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, assert, test } from 'orca/testing'
-import { BlockingEngine, type BlockingEngineOptions } from './pool'
+import { BlockingEngine, childRuntimes, type BlockingEngineOptions } from './pool'
 import { EngineError } from '../types'
 
 const FIXTURE = fileURLToPath(new URL('../../../test/fixtures/fake-child.cjs', import.meta.url))
@@ -257,4 +257,33 @@ test('fails clearly when the child cannot start', async () => {
   const cwd = await workspace()
   const pool = engine({ childPath: path.join(cwd, 'missing-child.cjs') })
   await assert.rejects(pool.run(spec(cwd, 'p1', 'r1', 'SELECT 1')), codeIs('engine'))
+})
+
+test('plain Node starts the child with its own executable', () => {
+  const node = 'C:\\Program Files\\nodejs\\node.exe'
+  const runtimes = childRuntimes({ execPath: node, bun: false, platform: 'win32', env: {}, exists: (file) => file === node })
+  assert.deepEqual(runtimes, [{ program: node }, { program: 'node' }])
+})
+
+test('inside Bun a missing baked execPath is skipped for Orca installed next to the resources folder', () => {
+  const baked = 'C:\\Users\\IDEA\\AppData\\Local\\Programs\\orca\\resources\\runtime\\bun-aot\\orca-runtime.exe'
+  const orca = 'C:\\Users\\Other\\Programs\\orca\\Orca.exe'
+  const runtimes = childRuntimes({
+    execPath: baked,
+    bun: true,
+    platform: 'win32',
+    env: {},
+    resourcesPath: 'C:\\Users\\Other\\Programs\\orca\\resources',
+    cwd: 'C:\\Users\\Other\\Programs\\orca',
+    exists: (file) => file === orca
+  })
+  assert.deepEqual(runtimes, [{ program: orca, env: { ELECTRON_RUN_AS_NODE: '1' } }, { program: 'node' }])
+})
+
+test('an explicit node option is taken as given, with Electron run as Node', () => {
+  const electron = 'C:\\Apps\\orca\\Orca.exe'
+  assert.deepEqual(childRuntimes({ node: electron, bun: true, env: {}, exists: () => false }), [
+    { program: electron, env: { ELECTRON_RUN_AS_NODE: '1' } }
+  ])
+  assert.deepEqual(childRuntimes({ node: 'node', env: {}, exists: () => false }), [{ program: 'node' }])
 })

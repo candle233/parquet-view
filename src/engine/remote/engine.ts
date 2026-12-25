@@ -9,7 +9,7 @@
 // asked for travels back. Paging re-runs the query with LIMIT/OFFSET, as the CLI engine does, so
 // the worker's memory stays flat and sorting and searching happen beside the data.
 import { EngineError, type ColumnMeta, type ExportTarget, type InspectTable, type PageData, type PageQuery, type RunOutcome, type RunSpec, type SqlEngine } from '../types'
-import { cellOf, countRow, describeRow, inspectSourceSql, pageRow, parseRows, ROWS_MODE, rowObjectOf, trimRowsToBudget } from '../cli/engine'
+import { cellOf, countRow, describeRow, inspectSourceSql, pageRow, parseRows, quoteNonFinite, ROWS_MODE, rowObjectOf, trimRowsToBudget } from '../cli/engine'
 import { buildFilterClause } from '../filters'
 import { planStatements } from '../statements'
 import { findDataPaths } from '../sql-paths'
@@ -172,13 +172,37 @@ export class RemoteEngine implements SqlEngine {
     this.folders.set(spec.owner, spec.cwd)
     const plan = planStatements(spec.sql, { autoLimit: spec.autoLimit, safetyLimit: spec.safetyLimit, offset: spec.offset })
     if (plan.empty) throw new EngineError('bad-request', 'Nothing to run: type a SQL statement first.')
-    await this.flagMissingFiles(spec.owner, spec.cwd, spec.sql)
     const prefix = [...plan.pre.map((statement) => `${statement};`), `SET TimeZone = ${literal(spec.timeZone)};`].join('\n')
     if (plan.finalKind === 'exec') {
       await this.ask(spec.owner, spec.cwd, `${prefix}\n${plan.sql};`)
       return { rowCount: 0, columnCount: 0, columns: [], types: [], statements: 'executed', truncated: false, limitKind: 'none', elapsedMs: Date.now() - started }
     }
-    const described = parseRows(await this.ask(spec.owner, spec.cwd, `${prefix}\n${ROWS_MODE}\n${describeRow(plan.sql)};`))
+    // Shape and count travel as ONE script: every command costs a terminal round trip (measured
+    // ~350 ms on a LAN SSH host), so asking for both together halves the wait. A missing file is
+    // reported by DuckDB's own "No files found" error, which saves a separate existence probe.
+    const countTarget = plan.limited ? plan.probeSql : plan.sql
+    const SEP = '__DW_RUN_SEP__'
+    let combined: string
+    try {
+      combined = await this.ask(
+        spec.owner,
+        spec.cwd,
+        `${prefix}\n${ROWS_MODE}\n${describeRow(plan.sql)};\nSELECT '${SEP}';\n${countRow(countTarget)};`
+      )
+    } catch (error) {
+      if (error instanceof EngineError && /No files found that match the pattern/i.test(error.message)) {
+        const { paths } = findDataPaths(spec.sql)
+        const first = paths.find((path) => !/[*?]/.test(path) && !path.startsWith('/'))
+        const hint = `Relative paths resolve from the workspace root: ${spec.cwd}`
+        if (first !== undefined) throw new EngineError('sql', `The query reads ${first}, which is not in the workspace folder on the other machine. ${error.message}`, hint)
+        throw new EngineError('sql', error.message, hint)
+      }
+      throw error
+    }
+    const splitAt = combined.indexOf(SEP)
+    const descPart = splitAt >= 0 ? combined.slice(0, splitAt) : combined
+    const countPart = splitAt >= 0 ? combined.slice(splitAt + SEP.length) : ''
+    const described = parseRows(descPart)
     if (described.length === 0) throw new EngineError('sql', 'The query returned no columns.')
     const meta: ColumnMeta[] = described.map(({ row }) => {
       const nullable = row[2] === null || row[2] === undefined ? undefined : String(row[2])
@@ -194,8 +218,7 @@ export class RemoteEngine implements SqlEngine {
     })
     const columns = meta.map((c) => c.name)
     const types = meta.map((c) => c.type)
-    const countTarget = plan.limited ? plan.probeSql : plan.sql
-    const counted = parseRows(await this.ask(spec.owner, spec.cwd, `${prefix}\n${ROWS_MODE}\n${countRow(countTarget)};`))
+    const counted = parseRows(countPart)
     const rawCount = Number(counted[0]?.row[0] ?? 0)
     const truncated = plan.limited && plan.appliedLimit !== undefined && rawCount > plan.appliedLimit
     const rowCount = truncated && plan.appliedLimit !== undefined ? plan.appliedLimit : rawCount
@@ -322,48 +345,74 @@ export class RemoteEngine implements SqlEngine {
   async inspect(owner: string, cwd: string, file: string): Promise<{ schema: InspectTable; metadata: InspectTable[] }> {
     this.folders.set(owner, cwd)
     const name = literal(file)
-    /**
-     * One inspection table. Its width is not known before the answer arrives, so its shape is asked
-     * for first and each row is then projected by position. Both Asks travel as one script, so the
-     * cost is one terminal round trip, not two.
-     */
-    const table = async (title: string, sql: string, limit: number, prefix = ''): Promise<InspectTable> => {
-      const head = prefix ? `${prefix}\n${ROWS_MODE}` : ROWS_MODE
-      const shapeScript = [head, `SELECT ${rowObjectOf(['#1'])} FROM (DESCRIBE ${sql}) AS "__dw_shape";`].join('\n')
-      const names = parseRows(await this.ask(owner, cwd, shapeScript)).map(({ row }) => String(row[0] ?? ''))
-      if (names.length === 0) return { title, columns: [], rows: [] }
-      const references = names.map((_name, at) => `#${String(at + 1)}`)
-      const printed = parseRows(await this.ask(owner, cwd, `${head}\nSELECT ${rowObjectOf(references)} FROM (${sql}) AS "__dw_src" LIMIT ${String(limit + 1)};`))
-      const rows = printed.slice(0, limit).map(({ row }) => row.map(cellOf))
-      return printed.length > limit ? { title, columns: names, rows, more: printed.length - limit } : { title, columns: names, rows }
+    // Every inspection table's rows travel as TO_JSON objects, so each table is ONE query and
+    // the whole inspection is one round trip (a terminal round trip measured ~350 ms). The
+    // column names of a JSON object are the table's own names, in order.
+    const specs: Array<{ title: string; sql: string; limit: number }> = /\.(duckdb|ddb)$/i.test(file)
+      ? [
+          {
+            title: 'Columns',
+            sql: `SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_catalog = '__dw_inspect_db' ORDER BY table_schema, table_name, ordinal_position`,
+            limit: 5000
+          },
+          {
+            title: 'Tables',
+            sql: `SELECT schema_name, table_name, estimated_size, column_count FROM duckdb_tables() WHERE database_name = '__dw_inspect_db' ORDER BY schema_name, table_name`,
+            limit: 500
+          }
+        ]
+      : /\.(parquet|parq|pq)$/i.test(file)
+        ? [
+            { title: 'Columns', sql: `DESCRIBE SELECT * FROM ${inspectSourceSql(file)}`, limit: 5000 },
+            { title: 'Parquet file', sql: `SELECT * FROM parquet_file_metadata(${name})`, limit: 20 },
+            { title: 'Row groups', sql: `SELECT * FROM parquet_metadata(${name})`, limit: 200 },
+            { title: 'Key-value metadata', sql: `SELECT * FROM parquet_kv_metadata(${name})`, limit: 50 },
+            { title: 'Schema (physical)', sql: `SELECT * FROM parquet_schema(${name})`, limit: 1000 }
+          ]
+        : [{ title: 'Columns', sql: `DESCRIBE SELECT * FROM ${inspectSourceSql(file)}`, limit: 5000 }]
+    const attach = /\.(duckdb|ddb)$/i.test(file) ? [`ATTACH ${name} AS "__dw_inspect_db" (READ_ONLY);`] : []
+    const detach = /\.(duckdb|ddb)$/i.test(file) ? ['DETACH "__dw_inspect_db";'] : []
+    // `quoteNonFinite` reads these JSON lines, so it must be imported alongside parseRows.
+    const SEP = '__DW_INSPECT_SEP__'
+    const parts: string[] = [...attach, ROWS_MODE]
+    specs.forEach((spec, idx) => {
+      if (idx > 0) parts.push(`SELECT '${SEP}';`)
+      parts.push(`SELECT CAST(TO_JSON("__dw_t") AS VARCHAR) FROM (${spec.sql}) AS "__dw_t" LIMIT ${String(spec.limit + 1)};`)
+    })
+    parts.push(...detach)
+    const printed = await this.ask(owner, cwd, parts.join('\n'))
+    const buckets: string[][] = [[]]
+    for (const line of printed.split(/\r?\n/)) {
+      if (line.trim() === SEP) buckets.push([])
+      else buckets[buckets.length - 1].push(line)
     }
-    if (/\.(duckdb|ddb)$/i.test(file)) {
-      const attach = `ATTACH ${name} AS "__dw_inspect_db" (READ_ONLY);`
-      const schema = await table(
-        'Columns',
-        `SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_catalog = '__dw_inspect_db' ORDER BY table_schema, table_name, ordinal_position`,
-        5000,
-        attach
-      )
-      const tables = await table(
-        'Tables',
-        `SELECT schema_name, table_name, estimated_size, column_count FROM duckdb_tables() WHERE database_name = '__dw_inspect_db' ORDER BY schema_name, table_name`,
-        500,
-        attach
-      )
-      return { schema, metadata: [tables] }
-    }
-    const schema = await table('Columns', `DESCRIBE SELECT * FROM ${inspectSourceSql(file)}`, 5000)
-    if (!/\.(parquet|parq|pq)$/i.test(file)) return { schema, metadata: [] }
-    return {
-      schema,
-      metadata: [
-        await table('Parquet file', `SELECT * FROM parquet_file_metadata(${name})`, 20),
-        await table('Row groups', `SELECT * FROM parquet_metadata(${name})`, 200),
-        await table('Key-value metadata', `SELECT * FROM parquet_kv_metadata(${name})`, 50),
-        await table('Schema (physical)', `SELECT * FROM parquet_schema(${name})`, 1000)
-      ]
-    }
+    const parsed = specs.map((spec, idx): InspectTable => {
+      const objects: Record<string, unknown>[] = []
+      const columns: string[] = []
+      const seen = new Set<string>()
+      for (const raw of buckets[idx] ?? []) {
+        const trimmed = raw.trim()
+        if (!trimmed.startsWith('{')) continue
+        let object: unknown
+        try {
+          object = JSON.parse(quoteNonFinite(trimmed))
+        } catch {
+          continue
+        }
+        if (object === null || typeof object !== 'object' || Array.isArray(object)) continue
+        const record = object as Record<string, unknown>
+        for (const key of Object.keys(record)) {
+          if (seen.has(key)) continue
+          seen.add(key)
+          columns.push(key)
+        }
+        objects.push(record)
+      }
+      const rows = objects.slice(0, spec.limit).map((record) => columns.map((column) => cellOf(record[column] ?? null)))
+      return objects.length > spec.limit ? { title: spec.title, columns, rows, more: objects.length - spec.limit } : { title: spec.title, columns, rows }
+    })
+    const [schema, ...metadata] = parsed
+    return { schema: schema ?? { title: 'Columns', columns: [], rows: [] }, metadata }
   }
 
   release(owner: string, runId: string): Promise<void> {

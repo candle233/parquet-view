@@ -115,6 +115,10 @@ export class DuckSession {
     // Make the advertised built-in limits explicit rather than relying on wasm defaults.
     this.query(`SET memory_limit = '3GiB'`)
     this.query('SET threads = 1')
+    // Load the JSON extension now: the first TO_JSON() call anywhere costs ~110 ms of one-time
+    // initialisation, and every page projects rows through it. Paying it at startup keeps a
+    // fresh tab's first page fast.
+    this.query('SELECT TO_JSON(1)')
     return { op: 'open', version: this.duck.getVersion() }
   }
 
@@ -237,23 +241,22 @@ export class DuckSession {
 
   /** Puts the query's rows in a numbered table so pages come back in a stable order, which is
    *  the order the query itself asked for. Uses `plan.probeSql` (+1 row) when limited so truncation
-   *  is detected accurately without a separate full-table scan. */
+   *  is detected accurately without a separate full-table scan.
+   *
+   *  The numbering wraps the query in ONE CREATE TABLE ... AS, so the rows are copied once
+   *  instead of twice (through an unnumbered staging table first). DuckDB keeps the query's own
+   *  ORDER BY as the inner sort (measured with 1.4.3: top-N and multi-key ORDER BY both keep
+   *  their order this way), and a repeated column name is renamed by DuckDB to `a_1`, `a_2`. */
   private capture(runId: string, plan: StatementPlan & { empty: false }): { stored: StoredRun; truncated: boolean } | { executed: true } {
     if (plan.finalKind !== 'query') throw badRequest('Not a query.')
     const table = `dw_${runId}`
-    const staged = `dw_stage_${runId}`
     const captureSql = plan.limited ? plan.probeSql : plan.sql
     const numbered = (list: string, from: string): string => `CREATE TEMP TABLE ${table} AS SELECT row_number() OVER () AS "${ROW}", ${list} FROM ${from}`
     const wrapped = `(${captureSql}) AS "${SOURCE}"`
 
     let renamed: { name: string; type: string; nullable?: string; key?: string; defaultValue?: string }[] | null = null
-    let stagedRows = false
     try {
-      // As the query is written, so that its own ORDER BY is the outermost one and DuckDB keeps
-      // the rows in that order. Inside a subquery the sort can be dropped, and a top-N result
-      // would then come back in no particular order.
-      this.query(`CREATE TEMP TABLE ${staged} AS ${captureSql}`)
-      stagedRows = true
+      this.query(numbered('*', wrapped))
     } catch (error) {
       const message = String((error as Error).message)
       if (/out of memory/i.test(message)) throw error
@@ -266,8 +269,8 @@ export class DuckSession {
         renamed = own
         this.query(numbered(`COLUMNS(*) AS (c -> '${RENAMED}' || c.index)`, wrapped))
       } else if (/syntax error|parser error/i.test(message)) {
-        // Not a statement a table can be created from as written (SHOW, DESCRIBE, PRAGMA): it
-        // can still be selected from instead.
+        // Not a statement a table can be created from as written (SHOW, DESCRIBE, PRAGMA): try
+        // selecting from it instead, then fall back to running it for its effect.
         try {
           this.query(numbered('*', wrapped))
         } catch (wrapping) {
@@ -279,11 +282,6 @@ export class DuckSession {
       } else {
         throw error
       }
-    }
-    if (stagedRows && !renamed) {
-      // Numbered in the order the rows were stored, which is the order the query asked for.
-      this.query(numbered('*', staged))
-      this.query(`DROP TABLE ${staged}`)
     }
 
     const columns = this.tableInfo(table)
