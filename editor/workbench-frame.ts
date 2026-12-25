@@ -157,14 +157,17 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
     view.notice(saved.status === 'saved' ? m.noticeExportedPage(suggestedName) : m.noticeSaveCancelled)
   }
 
-  /** Encodes a direct SSH target into the worker's virtual `ssh-direct://` workspaceId in the browser. */
+  /** Encodes a remote server target into the worker's virtual `ssh-direct://` workspaceId in the browser. */
   const encodeDirectSshId = (input: SaveSshProfileInput): string => {
     const payload = {
       host: input.host.trim(),
       path: input.path.trim() || '~',
       ...(input.user?.trim() ? { user: input.user.trim() } : {}),
       ...(input.port ? { port: input.port } : {}),
-      ...(input.engine?.trim() ? { engine: input.engine.trim() } : {})
+      ...(input.engine?.trim() ? { engine: input.engine.trim() } : {}),
+      ...(input.transport ? { transport: input.transport } : {}),
+      ...(input.environment?.trim() ? { environment: input.environment.trim() } : {}),
+      ...(input.identityFile?.trim() ? { identityFile: input.identityFile.trim() } : {})
     }
     const bytes = new TextEncoder().encode(JSON.stringify(payload))
     let bin = ''
@@ -328,7 +331,11 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
       openSsh: () => void refreshSshModal(),
       connectSsh: (input) => {
         const id = encodeDirectSshId(input)
-        const label = input.label || `${input.user ? `${input.user}@` : ''}${input.host}:${input.path}`
+        const label =
+          input.label ||
+          (input.transport === 'orca-env'
+            ? `${input.environment || input.host} · ${input.path}`
+            : `${input.user ? `${input.user}@` : ''}${input.host}:${input.path}`)
         switchToSsh(id, label)
       },
       saveSsh: (input) => {

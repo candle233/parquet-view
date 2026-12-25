@@ -277,3 +277,33 @@ test('disk reload re-runs query cleanly while preserving user-customized SQL', a
   assert.equal(state.runs[1].sql, custom)
   opener.dispose()
 })
+
+test('automatically stages file bytes and runs immediately when file is outside local workspaces or on a remote host', async () => {
+  const state = makeTarget('zh')
+  const stagedCalls: { size: number; ext?: string }[] = []
+  const opener = createDataFileOpener(
+    {
+      locate: async () => ({ root: null, matches: [], truncated: false, note: 'no-workspace' }),
+      inspect: async () => ({ path: 'data.parquet', schema: { title: 'Columns', columns: [], rows: [] }, metadata: [] }),
+      stageBytes: async (bytes, ext) => {
+        stagedCalls.push({ size: bytes.length, ext })
+        return { workspaceId: 'staged://tab/tok', filePath: 'data.parquet' }
+      }
+    },
+    state.target,
+    { extension: '.parquet', initialWorkspaceId: null, displayName: 'remote-repo', branch: 'main' }
+  )
+
+  const bytes = new TextEncoder().encode('PAR1remote-bytesPAR1')
+  await opener.start(bytes)
+
+  assert.equal(stagedCalls.length, 1)
+  assert.deepEqual(stagedCalls[0], { size: bytes.length, ext: '.parquet' })
+  assert.equal(state.banner, null, 'must never block on choose-workspace or unlocated banner when bytes can be staged')
+  assert.equal(state.workspaceId, 'staged://tab/tok')
+  assert.equal(state.activeFile?.path, 'data.parquet')
+  assert.match(state.sql, /read_parquet\('data\.parquet'\)/)
+  assert.equal(state.runs.length, 1)
+  assert.match(state.notices[0] ?? '', /已直接加载当前文件内容/)
+  opener.dispose()
+})

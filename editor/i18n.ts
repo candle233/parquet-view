@@ -172,6 +172,8 @@ export interface Messages {
   sshUserLabel: string
   sshUserPlaceholder: string
   sshPortLabel: string
+  sshKeyLabel: string
+  sshKeyPlaceholder: string
   sshPathLabel: string
   sshPathPlaceholder: string
   sshDuckdbLabel: string
@@ -181,7 +183,7 @@ export interface Messages {
   sshEmpty: string
   sshTagOrca: string
   sshTagSaved: string
-  sshTagConfig: string
+  remoteBadgePrefix: string
 
   // Notices & boot errors (query editor)
   noticeCopied: string
@@ -203,6 +205,7 @@ export interface Messages {
   noticeSshDeleteFailed(error: string): string
   noticeBackLocal: string
   noticeFileOpened(path: string): string
+  noticeFileOpenedStaged: string
   noticeFileReloaded(path: string): string
   bootErrorQuery(error: string): string
 
@@ -278,8 +281,8 @@ const ZH: Messages = {
   unknownError: '未知错误',
 
   dataFiles: '数据文件',
-  sshRemote: 'SSH 远端',
-  sshRemoteTitle: '连接 SSH 远端主机（Orca SSH / ~/.ssh/config / 自定义路径）',
+  sshRemote: '远端服务器',
+  sshRemoteTitle: '连接远端服务器（复用 Orca 已连接环境或直连服务器，不读取 ~/.ssh/config）',
   refresh: '刷新',
   refreshTitle: '重新扫描工作区里的数据文件',
   local: '本地',
@@ -300,7 +303,7 @@ const ZH: Messages = {
   fileNotes: {
     'no-workspace': () => '这个文件不在任何工作区里，因此没有数据文件可列出。',
     'unknown-workspace': () =>
-      'Orca 不再列出这个工作区。若它在另一台 Orca 服务器（environment）上，那台机器上的工作区不会出现在这里的列表里；请改用 SSH 连接它。',
+      'Orca 不再列出这个工作区。若它在另一台远端服务器上，请点击上方“远端服务器”直接连接该环境。',
     'remote-workspace': () => '这个工作区在另一台机器上。请在设置里填写那台机器的 DuckDB CLI 路径，或确认那个 Orca 版本支持终端访问。',
     'workspace-folder-not-found': (root) => `找不到工作区文件夹：${root ?? ''}`,
     'workspace-folder-unreadable': (root) => `无法读取工作区文件夹：${root ?? ''}`
@@ -432,30 +435,32 @@ const ZH: Messages = {
   engineHintMachine: '这台机器用你填的路径。留空可恢复自动查找。',
   engineHintSetting: (engine) => `这台机器还没有自己的设置，正在用设置里的 ${engine}。填一个只属于这台机器的路径，或清空以自动查找。`,
   engineHintFound: '留空：插件会在这台机器上自动查找 DuckDB（~/.duckdb/cli/latest、~/.local/bin、/usr/local/bin、/usr/bin 等）。',
-  sshDialogAria: 'SSH 远端数据源',
-  sshDialogTitle: 'SSH 远端数据源（按需在远端查询并分批拉取，不下载整文件）',
-  sshHostLabel: 'SSH 主机 / ~/.ssh/config 别名 *',
-  sshHostPlaceholder: '例如 my-server 或 192.0.2.10',
-  sshUserLabel: '用户名（可选）',
-  sshUserPlaceholder: '留空用 SSH 配置',
+  sshDialogAria: '远端数据源',
+  sshDialogTitle: '远端数据源（按需在远端查询并分批拉取，不下载整文件，不读取 ~/.ssh/config）',
+  sshHostLabel: '服务器地址 / IP *',
+  sshHostPlaceholder: '例如 192.0.2.10 或 db.example.com',
+  sshUserLabel: '用户名',
+  sshUserPlaceholder: '例如 root 或 ubuntu',
   sshPortLabel: '端口（可选）',
+  sshKeyLabel: '私钥路径（可选）',
+  sshKeyPlaceholder: '例如 ~/.ssh/id_ed25519（留空用默认密钥）',
   sshPathLabel: '远端目录路径 *',
   sshPathPlaceholder: '例如 /data/lake 或 ~',
   sshDuckdbLabel: '远端 DuckDB 路径（可选）',
   sshDuckdbPlaceholder: '留空自动查找',
   sshSaveAndConnect: '保存并连接',
-  sshDiscovering: '正在发现 Orca SSH 环境与 ~/.ssh/config 主机…',
-  sshEmpty: '未发现已配置的 SSH 主机，可在下方手动填写主机和远端目录。',
-  sshTagOrca: 'Orca',
+  sshDiscovering: '正在发现 Orca 已连接的远端环境…',
+  sshEmpty: '未发现已连接的 Orca 远端环境，可在下方直接填写服务器地址、用户名与远端目录进行直连。',
+  sshTagOrca: 'Orca 环境',
   sshTagSaved: '已保存',
-  sshTagConfig: 'SSH配置',
+  remoteBadgePrefix: '远端',
 
   noticeCopied: '已把本页复制到剪贴板。',
   noticeCopyUnavailable: '这里用不了剪贴板；请手动选中单元格再复制。',
   noticeNoSaveDialog: '这个 Orca 版本无法从编辑器里保存文件。',
   noticeExportedPage: (name) => `已导出当前页 ${name}。`,
   noticeSaveCancelled: '已取消保存。',
-  noticeSwitchedSsh: (label) => `已切换到 SSH 远端：${label}`,
+  noticeSwitchedSsh: (label) => `已切换到远端服务器：${label}`,
   noticeExportFailed: (error) => `导出失败：${error}`,
   noticeExportRemote: (path) => `远端工作区：结果已写入那台机器上的 ${path}`,
   noticeExportTooLarge: (size, path) => `结果有 ${size}，超过保存对话框的上限，已保存到 ${path}`,
@@ -465,10 +470,11 @@ const ZH: Messages = {
   noticeEngineSaved: (engine) => `这台机器改用 ${engine}。`,
   noticeEngineReset: '这台机器改为自动查找 DuckDB。',
   noticeEngineSaveFailed: (error) => `没能保存：${error}`,
-  noticeSshSaveFailed: (error) => `保存 SSH 配置失败：${error}`,
-  noticeSshDeleteFailed: (error) => `删除 SSH 配置失败：${error}`,
+  noticeSshSaveFailed: (error) => `保存远端连接失败：${error}`,
+  noticeSshDeleteFailed: (error) => `删除远端连接失败：${error}`,
   noticeBackLocal: '已切回本地工作区。',
   noticeFileOpened: (path) => `已打开 ${path}（编辑 SQL 不会修改原数据文件）。`,
+  noticeFileOpenedStaged: '已直接加载当前文件内容（只读临时副本，不会修改原文件）。如需浏览同目录或远端文件，可在左侧选择工作区或连接“远端服务器”。',
   noticeFileReloaded: (path) => `文件已从磁盘更新：${path}`,
   bootErrorQuery: (error) => `数据工作台无法启动：${error}`,
 
@@ -518,7 +524,7 @@ const ZH: Messages = {
   unlocatedRemoteHint: '改用 .duck.sql 查询：在那台机器的工作区里打开查询，路径从它的工作区根目录开始。',
   unlocatedUnknownTitle: 'Orca 已不再列出这个工作区',
   unlocatedUnknownBody: '找不到这个文件所属的文件夹。若它在另一台 Orca 服务器（environment）上，那台机器上的工作区不会出现在这里的列表里。',
-  unlocatedUnknownHint: '从工作区里重新打开文件，或改用 SSH 连接那台机器，再写一个带路径的 .duck.sql 查询。',
+  unlocatedUnknownHint: '从工作区里重新打开文件，或点击“远端服务器”连接那台机器，再写一个带路径的 .duck.sql 查询。',
   unlocatedUnreadableTitle: '工作区文件夹无法读取',
   unlocatedUnreadableBody: '这个文件所属的文件夹不存在，或无法打开。',
   unlocatedUnreadableHint: '确认该文件夹仍然存在，或写一个带路径的 .duck.sql 查询。',
@@ -541,8 +547,8 @@ const EN: Messages = {
   unknownError: 'Unknown error',
 
   dataFiles: 'Data Files',
-  sshRemote: 'SSH Remote',
-  sshRemoteTitle: 'Connect to an SSH remote host (Orca SSH / ~/.ssh/config / custom path)',
+  sshRemote: 'Remote',
+  sshRemoteTitle: 'Connect to a remote server (Orca connected environments or direct server connection without reading ~/.ssh/config)',
   refresh: 'Refresh',
   refreshTitle: 'Rescan data files in the workspace',
   local: 'Local',
@@ -563,7 +569,7 @@ const EN: Messages = {
   fileNotes: {
     'no-workspace': () => 'This file is not in any workspace, so no data files can be listed.',
     'unknown-workspace': () =>
-      'Orca no longer lists this workspace. If it lives on another Orca environment, connect to it via SSH instead.',
+      'Orca no longer lists this workspace. If it lives on a remote server, click Remote above to connect directly.',
     'remote-workspace': () => 'This workspace is on another machine. Set its DuckDB CLI path in Settings or check terminal access in this Orca version.',
     'workspace-folder-not-found': (root) => `Workspace folder not found: ${root ?? ''}`,
     'workspace-folder-unreadable': (root) => `Could not read workspace folder: ${root ?? ''}`
@@ -695,30 +701,32 @@ const EN: Messages = {
   engineHintMachine: 'Using the path set for this machine. Leave empty to auto-detect.',
   engineHintSetting: (engine) => `No machine-specific path set; using ${engine} from Settings. Enter a path for this machine or leave empty to auto-detect.`,
   engineHintFound: 'Leave empty to auto-detect DuckDB on that machine (~/.duckdb/cli/latest, ~/.local/bin, /usr/local/bin, /usr/bin, etc.).',
-  sshDialogAria: 'SSH Remote Data Sources',
-  sshDialogTitle: 'SSH Remote Data Sources (query remotely on demand without downloading full files)',
-  sshHostLabel: 'SSH Host / ~/.ssh/config alias *',
-  sshHostPlaceholder: 'e.g. my-server or 192.0.2.10',
-  sshUserLabel: 'Username (optional)',
-  sshUserPlaceholder: 'Leave empty to use SSH config',
+  sshDialogAria: 'Remote Data Sources',
+  sshDialogTitle: 'Remote Data Sources (query remotely on demand without downloading full files or reading ~/.ssh/config)',
+  sshHostLabel: 'Server Host / IP *',
+  sshHostPlaceholder: 'e.g. 192.0.2.10 or db.example.com',
+  sshUserLabel: 'Username',
+  sshUserPlaceholder: 'e.g. root or ubuntu',
   sshPortLabel: 'Port (optional)',
+  sshKeyLabel: 'Private key path (optional)',
+  sshKeyPlaceholder: 'e.g. ~/.ssh/id_ed25519 (leave empty for default)',
   sshPathLabel: 'Remote directory path *',
   sshPathPlaceholder: 'e.g. /data/lake or ~',
   sshDuckdbLabel: 'Remote DuckDB path (optional)',
   sshDuckdbPlaceholder: 'Leave empty to auto-detect',
   sshSaveAndConnect: 'Save & Connect',
-  sshDiscovering: 'Discovering Orca SSH environments and ~/.ssh/config hosts…',
-  sshEmpty: 'No configured SSH hosts found. Enter a host and remote directory below.',
-  sshTagOrca: 'Orca',
+  sshDiscovering: 'Discovering connected Orca remote environments…',
+  sshEmpty: 'No connected Orca remote environments found. Enter a server host, username, and remote directory below to connect directly.',
+  sshTagOrca: 'Orca Env',
   sshTagSaved: 'Saved',
-  sshTagConfig: 'SSH Config',
+  remoteBadgePrefix: 'Remote',
 
   noticeCopied: 'Copied current page to clipboard.',
   noticeCopyUnavailable: 'Clipboard is unavailable here; select cells manually to copy.',
   noticeNoSaveDialog: 'This Orca version cannot save files from an editor.',
   noticeExportedPage: (name) => `Exported current page to ${name}.`,
   noticeSaveCancelled: 'Save cancelled.',
-  noticeSwitchedSsh: (label) => `Switched to SSH remote: ${label}`,
+  noticeSwitchedSsh: (label) => `Switched to remote server: ${label}`,
   noticeExportFailed: (error) => `Could not export result: ${error}`,
   noticeExportRemote: (path) => `Remote workspace: result written on that machine to ${path}`,
   noticeExportTooLarge: (size, path) => `Result is ${size} (over the save dialog limit); saved to ${path}`,
@@ -728,10 +736,11 @@ const EN: Messages = {
   noticeEngineSaved: (engine) => `This machine now uses ${engine}.`,
   noticeEngineReset: 'This machine will auto-detect DuckDB.',
   noticeEngineSaveFailed: (error) => `Could not save: ${error}`,
-  noticeSshSaveFailed: (error) => `Could not save SSH profile: ${error}`,
-  noticeSshDeleteFailed: (error) => `Could not delete SSH profile: ${error}`,
+  noticeSshSaveFailed: (error) => `Could not save remote connection: ${error}`,
+  noticeSshDeleteFailed: (error) => `Could not delete remote connection: ${error}`,
   noticeBackLocal: 'Switched back to local workspace.',
   noticeFileOpened: (path) => `Opened ${path} (editing SQL will not modify the data file).`,
+  noticeFileOpenedStaged: 'Loaded file contents directly (read-only copy; original file is never modified). Use the sidebar to pick a workspace or connect Remote for sibling files.',
   noticeFileReloaded: (path) => `Reloaded from disk: ${path}`,
   bootErrorQuery: (error) => `Data Workbench could not start: ${error}`,
 
@@ -781,7 +790,7 @@ const EN: Messages = {
   unlocatedRemoteHint: 'Use a .duck.sql query instead: open a query in that remote workspace with paths relative to its root.',
   unlocatedUnknownTitle: 'Orca no longer lists this workspace',
   unlocatedUnknownBody: 'The folder for this file could not be found. If it is on another Orca environment, that workspace does not appear in the local list.',
-  unlocatedUnknownHint: 'Reopen the file from its workspace, or connect via SSH and write a .duck.sql query with the file path.',
+  unlocatedUnknownHint: 'Reopen the file from its workspace, or click Remote to connect directly and write a .duck.sql query with the file path.',
   unlocatedUnreadableTitle: 'Workspace folder could not be read',
   unlocatedUnreadableBody: 'The folder containing this file does not exist or cannot be opened.',
   unlocatedUnreadableHint: 'Check that the folder still exists, or write a .duck.sql query with the file path.',

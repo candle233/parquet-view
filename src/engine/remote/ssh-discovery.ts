@@ -1,16 +1,17 @@
-// Discovery and persistence for direct SSH targets: Orca SSH environments/worktrees,
-// ~/.ssh/config host aliases, and user-saved custom SSH host + remote path profiles.
+// Discovery and persistence for remote server targets: Orca connected remote environments
+// (executed via Orca's own `--environment` terminal CLI) and user-saved direct server profiles
+// (executed via `ssh -F none`, never reading ~/.ssh/config).
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { SaveSshProfileInput, SshProfile, SshSource } from '../../protocol'
+import type { RemoteTransport, SaveSshProfileInput, SshProfile, SshSource } from '../../protocol'
 
 export const SSH_WORKSPACE_PREFIX = 'ssh-direct://'
 const PROFILES_KEY = 'ssh/profiles'
+const ORCA_HOST_LIST_TIMEOUT_MS = 15_000
+const ORCA_WORKTREE_LIST_TIMEOUT_MS = 15_000
 
 export interface SshTarget {
   host: string
@@ -18,21 +19,36 @@ export interface SshTarget {
   port?: number
   path: string
   engine?: string
+  /** 'orca-env' reuses Orca's already-connected remote environment; 'ssh' connects directly with `ssh -F none`. */
+  transport?: RemoteTransport
+  /** Orca `--environment` selector (name or id) when transport === 'orca-env'. */
+  environment?: string
+  /** Optional private key file passed via `ssh -F none -i <identityFile>`. */
+  identityFile?: string
 }
 
-/** Encodes a direct SSH target into a virtual workspaceId that every workbench handler accepts. */
+function normalizeTransport(raw: unknown): RemoteTransport | undefined {
+  return raw === 'orca-env' || raw === 'ssh' ? raw : undefined
+}
+
+/** Encodes a remote target into a virtual workspaceId that every workbench handler accepts. */
 export function encodeSshWorkspaceId(target: SshTarget): string {
+  const transport = normalizeTransport(target.transport)
+  const environment = target.environment?.trim() || (transport === 'orca-env' ? target.host.trim() : undefined)
   const payload: SshTarget = {
     host: target.host.trim(),
     path: normalizeRemotePath(target.path),
     ...(target.user?.trim() ? { user: target.user.trim() } : {}),
     ...(target.port && Number.isInteger(target.port) && target.port > 0 && target.port <= 65535 ? { port: target.port } : {}),
-    ...(target.engine?.trim() ? { engine: target.engine.trim() } : {})
+    ...(target.engine?.trim() ? { engine: target.engine.trim() } : {}),
+    ...(transport ? { transport } : {}),
+    ...(environment ? { environment } : {}),
+    ...(target.identityFile?.trim() ? { identityFile: target.identityFile.trim() } : {})
   }
   return `${SSH_WORKSPACE_PREFIX}${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`
 }
 
-/** Decodes a virtual SSH workspaceId, or returns null for non-SSH workspace ids. */
+/** Decodes a virtual remote workspaceId, or returns null for non-remote workspace ids. */
 export function decodeSshWorkspaceId(workspaceId: string): SshTarget | null {
   if (!workspaceId.startsWith(SSH_WORKSPACE_PREFIX)) return null
   const encoded = workspaceId.slice(SSH_WORKSPACE_PREFIX.length)
@@ -41,12 +57,22 @@ export function decodeSshWorkspaceId(workspaceId: string): SshTarget | null {
     const raw = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<SshTarget>
     if (typeof raw.host !== 'string' || raw.host.trim() === '') return null
     if (typeof raw.path !== 'string' || raw.path.trim() === '') return null
+    const transport = normalizeTransport(raw.transport)
+    const environment =
+      typeof raw.environment === 'string' && raw.environment.trim() !== ''
+        ? raw.environment.trim()
+        : transport === 'orca-env'
+          ? raw.host.trim()
+          : undefined
     return {
       host: raw.host.trim(),
       path: normalizeRemotePath(raw.path),
       ...(typeof raw.user === 'string' && raw.user.trim() !== '' ? { user: raw.user.trim() } : {}),
       ...(typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port > 0 && raw.port <= 65535 ? { port: raw.port } : {}),
-      ...(typeof raw.engine === 'string' && raw.engine.trim() !== '' ? { engine: raw.engine.trim() } : {})
+      ...(typeof raw.engine === 'string' && raw.engine.trim() !== '' ? { engine: raw.engine.trim() } : {}),
+      ...(transport ? { transport } : {}),
+      ...(environment ? { environment } : {}),
+      ...(typeof raw.identityFile === 'string' && raw.identityFile.trim() !== '' ? { identityFile: raw.identityFile.trim() } : {})
     }
   } catch {
     return null
@@ -61,57 +87,18 @@ export function normalizeRemotePath(raw: string): string {
 }
 
 /** Host identifier for per-machine DuckDB path persistence in StoredChoices. */
-export function sshHostIdOf(target: Pick<SshTarget, 'host' | 'user' | 'port'>): string {
+export function sshHostIdOf(target: Pick<SshTarget, 'host' | 'user' | 'port' | 'transport' | 'environment'>): string {
+  if (target.transport === 'orca-env') {
+    return `env:${(target.environment || target.host).trim()}`
+  }
   const userPart = target.user ? `${target.user}@` : ''
   const portPart = target.port && target.port !== 22 ? `:${target.port}` : ''
   return `ssh:${userPart}${target.host}${portPart}`
 }
 
-export interface SshConfigEntry {
-  alias: string
-  hostName?: string
-  user?: string
-  port?: number
-}
-
-/** Parses non-wildcard `Host` blocks from an OpenSSH config file. */
-export function parseSshConfig(text: string): SshConfigEntry[] {
-  const entries: SshConfigEntry[] = []
-  let current: SshConfigEntry[] = []
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, '').trim()
-    if (!line) continue
-    const match = /^([A-Za-z][A-Za-z0-9]*)\s*(?:=|\s)\s*(.+)$/.exec(line)
-    if (!match) continue
-    const key = match[1].toLowerCase()
-    const value = match[2].trim().replace(/^"(.*)"$/, '$1')
-    if (key === 'host') {
-      const patterns = value.split(/\s+/).filter((p) => p && !p.startsWith('!') && !/[*?]/.test(p))
-      current = patterns.map((alias) => ({ alias }))
-      entries.push(...current)
-      continue
-    }
-    if (current.length === 0) continue
-    if (key === 'hostname') for (const entry of current) entry.hostName = value
-    else if (key === 'user') for (const entry of current) entry.user = value
-    else if (key === 'port') {
-      const parsed = Number(value)
-      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
-        for (const entry of current) entry.port = parsed
-      }
-    }
-  }
-  const seen = new Set<string>()
-  return entries.filter((entry) => {
-    if (seen.has(entry.alias)) return false
-    seen.add(entry.alias)
-    return true
-  })
-}
-
 export type CliJsonRunner = (args: string[], timeoutMs: number) => Promise<string | null>
 
-function resolveOrcaBin(): string {
+export function resolveOrcaBin(): string {
   const binName = process.platform === 'win32' ? 'orca.exe' : 'orca'
   const sibling = path.join(process.cwd(), 'resources', 'bin', binName)
   if (existsSync(sibling)) return sibling
@@ -155,9 +142,13 @@ interface OrcaWorktreeRow {
   displayName?: string
 }
 
-/** Discovers SSH hosts and remote workspaces registered in Orca via `orca host list` / `orca worktree list`. */
+/**
+ * Discovers Unix remote environments already connected/paired in Orca via
+ * `orca host list --json` and `orca worktree list --environment <env> --json`.
+ * Never reads `~/.ssh/config` and never surfaces disconnected SSH config aliases.
+ */
 export async function discoverOrcaSshSources(runCli: CliJsonRunner = defaultOrcaCliRunner): Promise<SshSource[]> {
-  const hostsJson = await runCli(['host', 'list', '--json'], 4_000)
+  const hostsJson = await runCli(['host', 'list', '--json'], ORCA_HOST_LIST_TIMEOUT_MS)
   if (!hostsJson) return []
   let hosts: OrcaHostRow[] = []
   try {
@@ -166,73 +157,84 @@ export async function discoverOrcaSshSources(runCli: CliJsonRunner = defaultOrca
   } catch {
     return []
   }
-  const sshHosts = hosts.filter((h) => h.kind === 'ssh' && typeof h.name === 'string' && h.name.trim() !== '')
-  const envLinuxNames = new Set(
-    hosts.filter((h) => h.kind === 'environment' && h.platform === 'linux' && typeof h.name === 'string').map((h) => h.name!)
-  )
-  const sources: SshSource[] = []
 
-  // Fetch worktrees in parallel for connected SSH hosts that also have a Linux Orca environment.
-  const worktreeHosts = sshHosts.filter((h) => h.connected === true && envLinuxNames.has(h.name!)).slice(0, 4)
-  const worktreeLists = await Promise.all(
-    worktreeHosts.map(async (host) => {
-      const raw = await runCli(['worktree', 'list', '--environment', host.name!, '--json'], 5_000)
-      if (!raw) return { host: host.name!, worktrees: [] as OrcaWorktreeRow[] }
+  const sshConnectedByName = new Map<string, boolean>()
+  for (const h of hosts) {
+    if (h.kind === 'ssh' && typeof h.name === 'string' && h.name.trim() !== '') {
+      sshConnectedByName.set(h.name.trim(), h.connected === true)
+    }
+  }
+
+  // Deduplicate Unix remote environments (linux / darwin); exclude win32 desktops since remote scripts use POSIX sh.
+  const seenEnvs = new Set<string>()
+  const environments: OrcaHostRow[] = []
+  for (const h of hosts) {
+    if (h.kind !== 'environment' || typeof h.name !== 'string') continue
+    const name = h.name.trim()
+    if (!name || h.platform === 'win32' || seenEnvs.has(name)) continue
+    seenEnvs.add(name)
+    environments.push(h)
+  }
+
+  // Prioritize environments whose paired SSH status is explicitly connected.
+  environments.sort((a, b) => {
+    const aConn = sshConnectedByName.get(a.name!.trim()) === true ? 0 : 1
+    const bConn = sshConnectedByName.get(b.name!.trim()) === true ? 0 : 1
+    return aConn - bConn
+  })
+
+  const probed = await Promise.all(
+    environments.slice(0, 8).map(async (env) => {
+      const name = env.name!.trim()
+      const raw = await runCli(['worktree', 'list', '--environment', name, '--json'], ORCA_WORKTREE_LIST_TIMEOUT_MS)
+      if (!raw) {
+        return { env, name, reachable: false, worktrees: [] as OrcaWorktreeRow[] }
+      }
       try {
-        const parsed = JSON.parse(raw) as { result?: { worktrees?: OrcaWorktreeRow[] } }
-        return { host: host.name!, worktrees: parsed.result?.worktrees ?? [] }
+        const parsed = JSON.parse(raw) as { ok?: boolean; result?: { worktrees?: OrcaWorktreeRow[] } }
+        if (parsed.ok === false) return { env, name, reachable: false, worktrees: [] as OrcaWorktreeRow[] }
+        return { env, name, reachable: true, worktrees: parsed.result?.worktrees ?? [] }
       } catch {
-        return { host: host.name!, worktrees: [] as OrcaWorktreeRow[] }
+        return { env, name, reachable: false, worktrees: [] as OrcaWorktreeRow[] }
       }
     })
   )
-  const byHost = new Map(worktreeLists.map((item) => [item.host, item.worktrees]))
 
-  for (const host of sshHosts) {
-    const name = host.name!.trim()
-    const worktrees = byHost.get(name) ?? []
-    if (worktrees.length > 0) {
-      for (const wt of worktrees) {
+  const sources: SshSource[] = []
+  for (const item of probed) {
+    const knownConnected = sshConnectedByName.get(item.name)
+    const connected = item.reachable || knownConnected === true
+    // Skip environments that are neither reachable now nor reported connected by Orca.
+    if (!connected) continue
+    if (item.worktrees.length > 0) {
+      for (const wt of item.worktrees) {
         if (!wt.path) continue
+        const normalized = normalizeRemotePath(wt.path)
         sources.push({
-          id: `orca:${name}:${wt.path}`,
+          id: `orca-env:${item.name}:${normalized}`,
           source: 'orca',
-          label: `${name} · ${wt.displayName || path.posix.basename(wt.path)}`,
-          host: name,
-          path: normalizeRemotePath(wt.path),
-          connected: host.connected === true
+          transport: 'orca-env',
+          environment: item.name,
+          label: `${item.name} · ${wt.displayName || path.posix.basename(normalized)}`,
+          host: item.name,
+          path: normalized,
+          connected: true
         })
       }
     } else {
       sources.push({
-        id: `orca:${name}`,
+        id: `orca-env:${item.name}:~`,
         source: 'orca',
-        label: `${name}${host.connected ? ' (已连接)' : ''}`,
-        host: name,
+        transport: 'orca-env',
+        environment: item.name,
+        label: `${item.name} (已连接)`,
+        host: item.name,
         path: '~',
-        connected: host.connected === true
+        connected: true
       })
     }
   }
   return sources
-}
-
-/** Reads ~/.ssh/config host aliases if available. */
-export async function discoverSshConfigSources(configPath = path.join(homedir(), '.ssh', 'config')): Promise<SshSource[]> {
-  try {
-    const text = await readFile(configPath, 'utf8')
-    return parseSshConfig(text).map((entry) => ({
-      id: `ssh-config:${entry.alias}`,
-      source: 'ssh-config' as const,
-      label: entry.hostName && entry.hostName !== entry.alias ? `${entry.alias} (${entry.hostName})` : entry.alias,
-      host: entry.alias,
-      ...(entry.user ? { user: entry.user } : {}),
-      ...(entry.port ? { port: entry.port } : {}),
-      path: '~'
-    }))
-  } catch {
-    return []
-  }
 }
 
 export interface SshProfileStore {
@@ -256,6 +258,7 @@ export class StoredSshProfiles implements SshProfileStore {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue
         const rec = item as Record<string, unknown>
         if (typeof rec.id !== 'string' || typeof rec.host !== 'string' || typeof rec.path !== 'string') continue
+        const transport = normalizeTransport(rec.transport)
         out.push({
           id: rec.id,
           label: typeof rec.label === 'string' ? rec.label : `${rec.host}:${rec.path}`,
@@ -263,12 +266,15 @@ export class StoredSshProfiles implements SshProfileStore {
           path: rec.path,
           ...(typeof rec.user === 'string' && rec.user ? { user: rec.user } : {}),
           ...(typeof rec.port === 'number' && Number.isInteger(rec.port) ? { port: rec.port } : {}),
-          ...(typeof rec.engine === 'string' && rec.engine ? { engine: rec.engine } : {})
+          ...(typeof rec.engine === 'string' && rec.engine ? { engine: rec.engine } : {}),
+          ...(transport ? { transport } : {}),
+          ...(typeof rec.environment === 'string' && rec.environment ? { environment: rec.environment } : {}),
+          ...(typeof rec.identityFile === 'string' && rec.identityFile ? { identityFile: rec.identityFile } : {})
         })
       }
       return out
     } catch (error) {
-      this.log?.(`could not read saved SSH profiles: ${error instanceof Error ? error.message : String(error)}`)
+      this.log?.(`could not read saved remote profiles: ${error instanceof Error ? error.message : String(error)}`)
       return []
     }
   }
@@ -280,6 +286,9 @@ export class StoredSshProfiles implements SshProfileStore {
     const user = input.user?.trim() || undefined
     const port = input.port && Number.isInteger(input.port) && input.port > 0 && input.port <= 65535 ? input.port : undefined
     const engine = input.engine?.trim() || undefined
+    const transport = normalizeTransport(input.transport)
+    const environment = input.environment?.trim() || (transport === 'orca-env' ? host : undefined)
+    const identityFile = input.identityFile?.trim() || undefined
     const label = input.label?.trim() || `${user ? `${user}@` : ''}${host}:${remotePath}`
     const profile: SshProfile = {
       id,
@@ -288,7 +297,10 @@ export class StoredSshProfiles implements SshProfileStore {
       path: remotePath,
       ...(user ? { user } : {}),
       ...(port ? { port } : {}),
-      ...(engine ? { engine } : {})
+      ...(engine ? { engine } : {}),
+      ...(transport ? { transport } : {}),
+      ...(environment ? { environment } : {}),
+      ...(identityFile ? { identityFile } : {})
     }
     const existing = await this.list()
     const next = [...existing.filter((p) => p.id !== id), profile]
@@ -303,22 +315,20 @@ export class StoredSshProfiles implements SshProfileStore {
   }
 }
 
-/** Merges saved custom profiles, Orca SSH workspaces, and ~/.ssh/config aliases. */
+/** Merges saved custom direct-server profiles and connected Orca remote environments (never reads ~/.ssh/config). */
 export async function listAllSshSources(options: {
   profiles?: SshProfileStore
   runOrcaCli?: CliJsonRunner
-  sshConfigPath?: string
 } = {}): Promise<SshSource[]> {
-  const [saved, orcaSources, configSources] = await Promise.all([
+  const [saved, orcaSources] = await Promise.all([
     options.profiles ? options.profiles.list().catch(() => [] as SshProfile[]) : Promise.resolve([] as SshProfile[]),
-    discoverOrcaSshSources(options.runOrcaCli).catch(() => [] as SshSource[]),
-    discoverSshConfigSources(options.sshConfigPath).catch(() => [] as SshSource[])
+    discoverOrcaSshSources(options.runOrcaCli).catch(() => [] as SshSource[])
   ])
 
   const merged: SshSource[] = []
   const seen = new Set<string>()
   const push = (source: SshSource): void => {
-    const key = `${source.user ?? ''}@${source.host}:${source.port ?? 22}:${source.path}`
+    const key = `${source.transport ?? 'ssh'}:${source.environment ?? ''}:${source.user ?? ''}@${source.host}:${source.port ?? 22}:${source.path}`
     if (seen.has(key)) return
     seen.add(key)
     merged.push(source)
@@ -326,10 +336,5 @@ export async function listAllSshSources(options: {
 
   for (const p of saved) push({ ...p, source: 'saved' })
   for (const s of orcaSources) push(s)
-  for (const c of configSources) {
-    // Avoid adding a duplicate bare `~` entry if Orca already listed workspaces for this host.
-    const alreadyHasHost = merged.some((m) => m.host === c.host)
-    if (!alreadyHasHost) push(c)
-  }
   return merged
 }

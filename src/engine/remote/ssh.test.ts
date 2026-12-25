@@ -1,113 +1,344 @@
-// Tests for direct SSH discovery (~/.ssh/config, Orca host/worktree discovery, virtual workspace IDs),
+// Tests for direct remote server discovery (Orca connected environments + saved direct profiles,
+// zero ~/.ssh/config reading), OrcaEnvRunner, OpenSshRunner (`ssh -F none`), RemoteTransportRunner,
 // SshEngine (remote DuckDB + remote SQLite LIMIT/OFFSET paging without downloading files), and Workbench routing.
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
-import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
+import { gzipSync } from 'node:zlib'
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
+import type { SaveSshProfileInput, SshProfile } from '../../protocol'
 import { Workbench } from '../../service'
 import { BlockingEngine } from '../blocking/pool'
+import {
+  buildOrcaScriptCommands,
+  OrcaEnvRunner,
+  parseOrcaTerminalOutput,
+  type OrcaCliExec
+} from './orca-env-runner'
 import {
   decodeSshWorkspaceId,
   discoverOrcaSshSources,
   encodeSshWorkspaceId,
   listAllSshSources,
-  parseSshConfig,
+  sshHostIdOf,
+  type SshProfileStore,
   type SshTarget
 } from './ssh-discovery'
-import { SshEngine, type SshExecResult, type SshRunner } from './ssh-engine'
+import {
+  buildDirectSshArgs,
+  RemoteTransportRunner,
+  SshEngine,
+  type SshExecResult,
+  type SshRunner
+} from './ssh-engine'
 
-const dirs: string[] = []
-afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
-})
-
-test('encodes and decodes direct SSH virtual workspace IDs losslessly', () => {
-  const target: SshTarget = { host: '192.0.2.10', user: 'alice', port: 2222, path: '/data/lake/', engine: '/usr/local/bin/duckdb' }
-  const id = encodeSshWorkspaceId(target)
-  assert.ok(id.startsWith('ssh-direct://'))
-  assert.deepEqual(decodeSshWorkspaceId(id), {
+test('encodes and decodes direct SSH and Orca environment virtual workspace IDs losslessly', () => {
+  const directTarget: SshTarget = {
+    host: '192.0.2.10',
+    user: 'alice',
+    port: 2222,
+    path: '/data/lake/',
+    engine: '/usr/local/bin/duckdb',
+    transport: 'ssh',
+    identityFile: '~/.ssh/id_ed25519'
+  }
+  const directId = encodeSshWorkspaceId(directTarget)
+  assert.ok(directId.startsWith('ssh-direct://'))
+  assert.deepEqual(decodeSshWorkspaceId(directId), {
     host: '192.0.2.10',
     user: 'alice',
     port: 2222,
     path: '/data/lake',
-    engine: '/usr/local/bin/duckdb'
+    engine: '/usr/local/bin/duckdb',
+    transport: 'ssh',
+    identityFile: '~/.ssh/id_ed25519'
   })
+  assert.equal(sshHostIdOf(directTarget), 'ssh:alice@192.0.2.10:2222')
+
+  const orcaTarget: SshTarget = {
+    host: '198.51.100.12',
+    path: '/data/warehouse/',
+    transport: 'orca-env',
+    environment: '198.51.100.12'
+  }
+  const orcaId = encodeSshWorkspaceId(orcaTarget)
+  assert.deepEqual(decodeSshWorkspaceId(orcaId), {
+    host: '198.51.100.12',
+    path: '/data/warehouse',
+    transport: 'orca-env',
+    environment: '198.51.100.12'
+  })
+  assert.equal(sshHostIdOf(orcaTarget), 'env:198.51.100.12')
   assert.equal(decodeSshWorkspaceId('local-workspace-id'), null)
 })
 
-test('parses OpenSSH config aliases while ignoring wildcards and comments', () => {
-  const config = `
-    # Global defaults
-    Host *
-      ServerAliveInterval 60
+test('buildDirectSshArgs always bypasses ~/.ssh/config via -F none and supports optional private key', () => {
+  const plain = buildDirectSshArgs({ host: '192.0.2.10', user: 'alice', port: 2222, path: '/data' })
+  const fIndex = plain.indexOf('-F')
+  assert.ok(fIndex >= 0 && plain[fIndex + 1] === 'none', `expected -F none in ${plain.join(' ')}`)
+  assert.ok(plain.includes('StrictHostKeyChecking=accept-new'))
+  assert.ok(plain.includes('alice@192.0.2.10'))
+  assert.equal(plain.includes('-i'), false)
 
-    Host gpu-box analytics
-      HostName 198.51.100.12
-      User analyst
-      Port 2200
+  const withKey = buildDirectSshArgs({
+    host: '192.0.2.10',
+    user: 'bob',
+    path: '/data',
+    identityFile: '/keys/prod_ed25519'
+  })
+  const iIndex = withKey.indexOf('-i')
+  assert.ok(iIndex >= 0 && withKey[iIndex + 1] === '/keys/prod_ed25519')
+  assert.ok(withKey.includes('IdentitiesOnly=yes'))
 
-    Host 192.0.2.10
-      User bob
-  `
-  assert.deepEqual(parseSshConfig(config), [
-    { alias: 'gpu-box', hostName: '198.51.100.12', user: 'analyst', port: 2200 },
-    { alias: 'analytics', hostName: '198.51.100.12', user: 'analyst', port: 2200 },
-    { alias: '192.0.2.10', user: 'bob' }
-  ])
+  // Does not double-prefix user@ if host already includes user@.
+  const inlineUser = buildDirectSshArgs({ host: 'alice@192.0.2.10', user: 'alice', path: '~' })
+  assert.ok(inlineUser.includes('alice@192.0.2.10'))
+  assert.equal(inlineUser.includes('alice@alice@192.0.2.10'), false)
 })
 
-test('discovers Orca SSH hosts and their remote Linux worktrees and merges with ~/.ssh/config', async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'data-workbench-sshcfg-'))
-  dirs.push(dir)
-  const cfgPath = path.join(dir, 'config')
-  await writeFile(cfgPath, 'Host 192.0.2.10\n  User alice\nHost extra-box\n  HostName 203.0.113.9\n')
-
+test('discovers connected Unix Orca remote environments without reading ~/.ssh/config and merges saved direct profiles', async () => {
   const mockOrcaCli = async (args: string[]): Promise<string | null> => {
     if (args[0] === 'host') {
       return JSON.stringify({
         result: {
           hosts: [
-            { kind: 'local', name: 'this machine' },
+            { kind: 'local', name: 'this machine', platform: 'win32' },
             { kind: 'ssh', name: '192.0.2.10', connected: true },
+            { kind: 'ssh', name: 'offline-alias', connected: false },
             { kind: 'environment', name: '192.0.2.10', platform: 'linux' },
-            { kind: 'ssh', name: 'offline-box', connected: false }
+            { kind: 'environment', name: '198.51.100.12', platform: 'darwin' },
+            { kind: 'environment', name: '203.0.113.9', platform: 'win32' },
+            { kind: 'environment', name: 'offline-env', platform: 'linux' }
           ]
         }
       })
     }
     if (args[0] === 'worktree' && args.includes('192.0.2.10')) {
       return JSON.stringify({
+        ok: true,
         result: {
           worktrees: [{ path: '/data/analytics/metrics', displayName: 'metrics' }]
         }
+      })
+    }
+    if (args[0] === 'worktree' && args.includes('198.51.100.12')) {
+      return JSON.stringify({
+        ok: true,
+        result: { worktrees: [] }
       })
     }
     return null
   }
 
   const orcaOnly = await discoverOrcaSshSources(mockOrcaCli)
-  assert.equal(orcaOnly.length, 2)
-  assert.equal(orcaOnly[0].host, '192.0.2.10')
-  assert.equal(orcaOnly[0].path, '/data/analytics/metrics')
-
-  const merged = await listAllSshSources({ runOrcaCli: mockOrcaCli, sshConfigPath: cfgPath })
   assert.deepEqual(
-    merged.map((s) => `${s.source}:${s.host}:${s.path}`),
-    ['orca:192.0.2.10:/data/analytics/metrics', 'orca:offline-box:~', 'ssh-config:extra-box:~']
+    orcaOnly.map((s) => `${s.transport}:${s.environment}:${s.path}`),
+    ['orca-env:192.0.2.10:/data/analytics/metrics', 'orca-env:198.51.100.12:~']
+  )
+  assert.equal(orcaOnly.every((s) => s.source === 'orca' && s.connected === true), true)
+
+  const savedStore: SshProfileStore = {
+    async list(): Promise<SshProfile[]> {
+      return [
+        {
+          id: 'saved-1',
+          label: 'alice@203.0.113.9:/srv/data',
+          host: '203.0.113.9',
+          user: 'alice',
+          path: '/srv/data',
+          transport: 'ssh',
+          identityFile: '~/.ssh/id_ed25519'
+        }
+      ]
+    },
+    async save(input: SaveSshProfileInput): Promise<SshProfile> {
+      return { id: 'saved-2', label: input.host, host: input.host, path: input.path }
+    },
+    async remove(): Promise<void> {}
+  }
+
+  const merged = await listAllSshSources({ profiles: savedStore, runOrcaCli: mockOrcaCli })
+  assert.deepEqual(
+    merged.map((s) => `${s.source}:${s.transport}:${s.host}:${s.path}`),
+    [
+      'saved:ssh:203.0.113.9:/srv/data',
+      'orca:orca-env:192.0.2.10:/data/analytics/metrics',
+      'orca:orca-env:198.51.100.12:~'
+    ]
   )
 })
 
+test('OrcaEnvRunner builds chunked shell commands, parses wrapped gzip output, pools terminals, and retries exited sessions', async () => {
+  const shortCmds = buildOrcaScriptCommands('echo hi', 't1', 'DWEPt1', 1024)
+  assert.equal(shortCmds.length, 1)
+  assert.ok(shortCmds[0].includes('sh -c'))
+
+  const longScript = `echo "${'x'.repeat(2500)}"`
+  const longCmds = buildOrcaScriptCommands(longScript, 't2', 'DWEPt2', 1024)
+  assert.ok(longCmds.length >= 4, 'long scripts are split into PTY-safe chunks')
+
+  // Verify wrapped gzipped output + ANSI noise + echoed command line are parsed cleanly.
+  const payload = JSON.stringify({ ok: true, rows: ['alpha', 'beta', 'gamma'] })
+  const gzB64 = gzipSync(Buffer.from(payload, 'utf8')).toString('base64')
+  const errB64 = Buffer.from('minor warning\n', 'utf8').toString('base64')
+  const parsed = parseOrcaTerminalOutput(
+    [
+      `\x1b[32muser@host:~$\x1b[0m ${shortCmds[0]}`,
+      'DWEPt1-CODE:0',
+      'DWEPt1-OUTGZ',
+      gzB64.slice(0, 12),
+      `  ${gzB64.slice(12)}  `,
+      'DWEPt1-OUTGZ-END',
+      'DWEPt1-ERR',
+      errB64,
+      'DWEPt1-ERR-END',
+      'DWEPt1-DONE'
+    ],
+    'DWEPt1'
+  )
+  assert.deepEqual(parsed, { state: 'done', code: 0, out: payload, err: 'minor warning\n' })
+
+  // Mock Orca CLI for pooled terminal execution + cursor paging + exited-session recovery + dispose().
+  let creates = 0
+  let closes = 0
+  let currentHandle = ''
+  let lastMarker = ''
+  let pendingReadStep = 0
+  let failNextReadAsExited = false
+
+  const mockCli: OrcaCliExec = async (args) => {
+    const sub = `${args[0]} ${args[1]}`
+    if (sub === 'terminal create') {
+      creates++
+      currentHandle = `term_${creates}`
+      return { code: 0, out: JSON.stringify({ ok: true, result: { terminal: { handle: currentHandle } } }), err: '' }
+    }
+    if (sub === 'terminal send') {
+      const text = args[args.indexOf('--text') + 1] ?? ''
+      const m = /(DWEP[a-f0-9]+)/.exec(text)
+      if (m) {
+        lastMarker = m[1]
+        pendingReadStep = 1
+      }
+      return { code: 0, out: JSON.stringify({ ok: true }), err: '' }
+    }
+    if (sub === 'terminal read') {
+      if (failNextReadAsExited) {
+        failNextReadAsExited = false
+        return {
+          code: 0,
+          out: JSON.stringify({ ok: true, result: { terminal: { handle: currentHandle, status: 'exited', tail: [], nextCursor: 5 } } }),
+          err: ''
+        }
+      }
+      if (!args.includes('--cursor')) {
+        // Initial cursor probe
+        return {
+          code: 0,
+          out: JSON.stringify({ ok: true, result: { terminal: { handle: currentHandle, status: 'running', tail: ['welcome'], nextCursor: 10, latestCursor: 10 } } }),
+          err: ''
+        }
+      }
+      if (pendingReadStep === 1) {
+        // First paged chunk (limited: true -> runner drains next cursor immediately)
+        pendingReadStep = 2
+        const outB64 = gzipSync(Buffer.from('result-from-orca-env\n', 'utf8')).toString('base64')
+        return {
+          code: 0,
+          out: JSON.stringify({
+            ok: true,
+            result: {
+              terminal: {
+                handle: currentHandle,
+                status: 'running',
+                tail: [`${lastMarker}-CODE:0`, `${lastMarker}-OUTGZ`, outB64.slice(0, 10)],
+                limited: true,
+                nextCursor: 13,
+                latestCursor: 18
+              }
+            }
+          }),
+          err: ''
+        }
+      }
+      pendingReadStep = 0
+      const outB64 = gzipSync(Buffer.from('result-from-orca-env\n', 'utf8')).toString('base64')
+      return {
+        code: 0,
+        out: JSON.stringify({
+          ok: true,
+          result: {
+            terminal: {
+              handle: currentHandle,
+              status: 'running',
+              tail: [outB64.slice(10), `${lastMarker}-OUTGZ-END`, `${lastMarker}-ERR`, `${lastMarker}-ERR-END`, `${lastMarker}-DONE`],
+              limited: false,
+              nextCursor: 18,
+              latestCursor: 18
+            }
+          }
+        }),
+        err: ''
+      }
+    }
+    if (sub === 'terminal close') {
+      closes++
+      return { code: 0, out: JSON.stringify({ ok: true }), err: '' }
+    }
+    return { code: 1, out: '', err: `unexpected cli args: ${args.join(' ')}` }
+  }
+
+  const runner = new OrcaEnvRunner({ runCli: mockCli, sleep: async () => undefined })
+  const target: SshTarget = { host: '192.0.2.10', environment: '192.0.2.10', transport: 'orca-env', path: '/data/lake' }
+
+  const r1 = await runner.exec(target, 'echo first')
+  assert.deepEqual(r1, { code: 0, out: 'result-from-orca-env\n', err: '' })
+  assert.equal(creates, 1)
+
+  // Second call reuses the same pooled terminal (no new `terminal create`).
+  const r2 = await runner.exec(target, 'echo second')
+  assert.deepEqual(r2, { code: 0, out: 'result-from-orca-env\n', err: '' })
+  assert.equal(creates, 1)
+
+  // If the terminal exits unexpectedly, runner drops it and retries once on a fresh terminal.
+  failNextReadAsExited = true
+  const r3 = await runner.exec(target, 'echo third')
+  assert.deepEqual(r3, { code: 0, out: 'result-from-orca-env\n', err: '' })
+  assert.equal(creates, 2)
+
+  runner.dispose()
+  assert.ok(closes >= 1)
+})
+
+test('RemoteTransportRunner dispatches orca-env targets to OrcaEnvRunner and ssh targets to OpenSshRunner', async () => {
+  const hits: string[] = []
+  const fakeSsh: SshRunner = {
+    async exec(target) {
+      hits.push(`ssh:${target.host}`)
+      return { code: 0, out: 'ssh-ok', err: '' }
+    }
+  }
+  const fakeOrca: SshRunner = {
+    async exec(target) {
+      hits.push(`orca:${target.environment ?? target.host}`)
+      return { code: 0, out: 'orca-ok', err: '' }
+    }
+  }
+  const router = new RemoteTransportRunner({ ssh: fakeSsh, orcaEnv: fakeOrca })
+  await router.exec({ host: '192.0.2.10', environment: '192.0.2.10', transport: 'orca-env', path: '/data' }, 'echo 1')
+  await router.exec({ host: '198.51.100.12', user: 'alice', transport: 'ssh', path: '/data' }, 'echo 2')
+  await router.exec({ host: '203.0.113.9', path: '~' }, 'echo 3')
+  assert.deepEqual(hits, ['orca:192.0.2.10', 'ssh:198.51.100.12', 'ssh:203.0.113.9'])
+})
+
 test('SshEngine runs remote DuckDB and SQLite queries with LIMIT/OFFSET paging, filters, stats and zero file download', async () => {
-  const calls: { host: string; script: string }[] = []
+  const calls: { host: string; transport?: string; script: string }[] = []
   const decodeBase64Arg = (script: string): string => {
-    const matches = [...script.matchAll(/printf '%s' '?([A-Za-z0-9+/=]+)'? \| base64 -d/g)]
+    const matches = [...script.matchAll(/printf '%s' '?([A-Za-z0-9+/=]+)'? \| (?:\$_b64|base64 -d)/g)]
     return matches.length > 0 ? Buffer.from(matches[matches.length - 1][1], 'base64').toString('utf8') : ''
   }
 
   const mockRunner: SshRunner = {
     async exec(target: SshTarget, shellScript: string): Promise<SshExecResult> {
-      calls.push({ host: target.host, script: shellScript })
+      calls.push({ host: target.host, transport: target.transport, script: shellScript })
       if (shellScript.includes('command -v duckdb')) {
         return { code: 0, out: '/home/user/.local/bin/duckdb\n', err: '' }
       }
@@ -174,7 +405,7 @@ test('SshEngine runs remote DuckDB and SQLite queries with LIMIT/OFFSET paging, 
     }
   }
 
-  const target: SshTarget = { host: '192.0.2.10', path: '/data/lake' }
+  const target: SshTarget = { host: '192.0.2.10', environment: '192.0.2.10', transport: 'orca-env', path: '/data/lake' }
   const sshEngine = new SshEngine({ target, runner: mockRunner })
   const listed = await sshEngine.list('ed1', '/data/lake')
   assert.equal(listed.files.length, 3)
@@ -213,7 +444,7 @@ test('SshEngine runs remote DuckDB and SQLite queries with LIMIT/OFFSET paging, 
   const stats = await sshEngine.summarize('ed1', 'ssh1')
   assert.equal(stats.rows.length, 2)
 
-  // Remote SQLite query over SSH (no file download!).
+  // Remote SQLite query (no file download!).
   const sqInspect = await sshEngine.inspect('ed1', '/data/lake', 'meta.sqlite')
   assert.equal(sqInspect.schema.rows[0][0], 'events')
   const sqRun = await sshEngine.run({
@@ -230,7 +461,7 @@ test('SshEngine runs remote DuckDB and SQLite queries with LIMIT/OFFSET paging, 
   const sqPage = await sshEngine.page({ owner: 'ed1', runId: 'ssh-sq1', offset: 0, limit: 10, budgetBytes: 900 * 1024, dateTimeFormat: 'ISO8601' })
   assert.deepEqual(sqPage.rows[0], [1, 10, 'alpha'])
 
-  // Also verify Workbench routes virtual ssh-direct:// workspace IDs seamlessly!
+  // Also verify Workbench routes virtual ssh-direct:// workspace IDs for Orca environments seamlessly!
   const host = mockHost({ settings: { defaultLimit: 100 } })
   const bench = new Workbench({
     engine: new BlockingEngine({ childPath: 'unused' }),
@@ -241,7 +472,6 @@ test('SshEngine runs remote DuckDB and SQLite queries with LIMIT/OFFSET paging, 
   const wsId = encodeSshWorkspaceId(target)
   const filesOut = await worker.request('workbench.files', { workspaceId: wsId }, { panel: 'ed1' })
   assert.equal(filesOut.root, '/data/lake')
-  // package.json is filtered out by remoteKind while huge.parquet and meta.sqlite remain.
   assert.deepEqual(
     filesOut.files.map((f) => [f.path, f.kind]),
     [
@@ -252,4 +482,5 @@ test('SshEngine runs remote DuckDB and SQLite queries with LIMIT/OFFSET paging, 
   await worker.deactivate()
   await sshEngine.dispose()
   assert.ok(calls.length > 0)
+  assert.equal(calls[0].transport, 'orca-env')
 })

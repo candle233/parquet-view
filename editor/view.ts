@@ -243,6 +243,10 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
             <input class="dw-engine-input dw-ssh-port" type="number" min="1" max="65535" placeholder="22">
           </label>
           <label class="dw-engine-field">
+            <span class="dw-engine-label dw-ssh-key-label"></span>
+            <input class="dw-engine-input dw-ssh-key" type="text" spellcheck="false">
+          </label>
+          <label class="dw-engine-field">
             <span class="dw-engine-label dw-ssh-path-label"></span>
             <input class="dw-engine-input dw-ssh-path" type="text" spellcheck="false">
           </label>
@@ -409,7 +413,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     part<HTMLButtonElement>('.dw-engine-forget', engineDialog).textContent = m.engineResetAuto
     part<HTMLButtonElement>('.dw-engine-close', engineDialog).textContent = m.close
 
-    // SSH popup
+    // Remote server popup
     const sshDialog = part<HTMLElement>('.dw-ssh-popup')
     sshDialog.setAttribute('aria-label', m.sshDialogAria)
     part<HTMLElement>('.dw-ssh-title', sshDialog).textContent = m.sshDialogTitle
@@ -418,6 +422,8 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     part<HTMLElement>('.dw-ssh-user-label', sshDialog).textContent = m.sshUserLabel
     part<HTMLInputElement>('.dw-ssh-user', sshDialog).placeholder = m.sshUserPlaceholder
     part<HTMLElement>('.dw-ssh-port-label', sshDialog).textContent = m.sshPortLabel
+    part<HTMLElement>('.dw-ssh-key-label', sshDialog).textContent = m.sshKeyLabel
+    part<HTMLInputElement>('.dw-ssh-key', sshDialog).placeholder = m.sshKeyPlaceholder
     part<HTMLElement>('.dw-ssh-path-label', sshDialog).textContent = m.sshPathLabel
     part<HTMLInputElement>('.dw-ssh-path', sshDialog).placeholder = m.sshPathPlaceholder
     part<HTMLElement>('.dw-ssh-duckdb-label', sshDialog).textContent = m.sshDuckdbLabel
@@ -429,7 +435,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     if (sshBannerLabel !== null) {
       const localized = localizeSshLabel(sshBannerLabel, locale)
       const text = part<HTMLElement>('.dw-ssh-badge-text')
-      text.textContent = `SSH: ${localized}`
+      text.textContent = `${m.remoteBadgePrefix}: ${localized}`
       text.title = localized
     }
   }
@@ -1049,9 +1055,12 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
           const item = el('div', 'dw-ssh-item')
           const meta = el('div', 'dw-ssh-item-meta')
           meta.append(el('div', 'dw-ssh-item-title', localizeSshLabel(src.label, locale)))
-          const targetText = `${src.user ? `${src.user}@` : ''}${src.host}${src.port ? `:${src.port}` : ''} · ${src.path}`
+          const isOrcaEnv = src.transport === 'orca-env' || src.source === 'orca'
+          const targetText = isOrcaEnv
+            ? `${m.sshTagOrca} · ${src.environment ?? src.host} · ${src.path}`
+            : `${src.user ? `${src.user}@` : ''}${src.host}${src.port ? `:${src.port}` : ''}${src.identityFile ? ` · ${src.identityFile}` : ''} · ${src.path}`
           meta.append(el('div', 'dw-ssh-item-sub', targetText))
-          const tag = el('span', 'dw-ssh-tag', src.source === 'orca' ? m.sshTagOrca : src.source === 'saved' ? m.sshTagSaved : m.sshTagConfig)
+          const tag = el('span', 'dw-ssh-tag', isOrcaEnv ? m.sshTagOrca : m.sshTagSaved)
           const connect = el('button', 'dw-btn', m.connect)
           connect.dataset.act = 'ssh-pick'
           connect.dataset.index = String(index)
@@ -1194,6 +1203,9 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
           port: picked.port,
           path: picked.path,
           engine: picked.engine,
+          transport: picked.transport,
+          environment: picked.environment,
+          identityFile: picked.identityFile,
           label: picked.label
         })
       }
@@ -1204,11 +1216,12 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
       const user = part<HTMLInputElement>('.dw-ssh-user').value.trim() || undefined
       const portRaw = part<HTMLInputElement>('.dw-ssh-port').value.trim()
       const port = portRaw ? Number(portRaw) : undefined
+      const identityFile = part<HTMLInputElement>('.dw-ssh-key').value.trim() || undefined
       const remotePath = part<HTMLInputElement>('.dw-ssh-path').value.trim() || '~'
       const engine = part<HTMLInputElement>('.dw-ssh-duckdb').value.trim() || undefined
       if (!host) return
       part<HTMLElement>('.dw-ssh-popup').classList.add('dw-hidden')
-      const payload: SaveSshProfileInput = { host, user, port, path: remotePath, engine }
+      const payload: SaveSshProfileInput = { host, user, port, path: remotePath, engine, transport: 'ssh', identityFile }
       if (act === 'ssh-save-custom') actions.saveSsh(payload)
       else actions.connectSsh(payload)
     } else if (act === 'detail') {
@@ -1419,7 +1432,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
         text.textContent = ''
       } else {
         const localized = localizeSshLabel(label, locale)
-        text.textContent = `SSH: ${localized}`
+        text.textContent = `${messages(locale).remoteBadgePrefix}: ${localized}`
         text.title = localized
         badge.classList.remove('dw-hidden')
       }

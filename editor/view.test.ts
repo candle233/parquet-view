@@ -319,7 +319,18 @@ test('query editor view renders Chinese by default and switches live to English 
   const view = createView(noopActions({ setLanguage: (lang) => changes.push(lang) }), { pageSize: 100, locale: 'zh' })
   view.render(sampleSnapshot())
   view.showEngine({ hostId: 'ssh:prod', engine: '/usr/bin/duckdb', from: 'setting' })
-  view.showSsh([{ id: 's1', label: 'prod (已连接)', host: '10.0.0.1', path: '/data', source: 'orca' }])
+  view.showSsh([
+    {
+      id: 's1',
+      label: 'prod (已连接)',
+      host: '192.0.2.10',
+      path: '/data',
+      source: 'orca',
+      transport: 'orca-env',
+      environment: '192.0.2.10',
+      connected: true
+    }
+  ])
 
   const root = view.root as unknown as MiniElement
   const zhText = root.fullText()
@@ -429,4 +440,71 @@ test('data-file mode exposes Save SQL, File Info, active tree row highlight, and
   // Running a query automatically clears any pre-query banner.
   view.render(sampleSnapshot())
   assert.equal(root.querySelector('.dw-banner'), null)
+})
+
+test('remote server dialog connects via Orca environment or direct SSH with optional private key without ssh config', () => {
+  installMiniDom()
+  const connected: Array<{ host: string; transport?: string; environment?: string; identityFile?: string; path: string }> = []
+  const view = createView(
+    noopActions({
+      connectSsh: (input) =>
+        connected.push({
+          host: input.host,
+          transport: input.transport,
+          environment: input.environment,
+          identityFile: input.identityFile,
+          path: input.path
+        })
+    }),
+    { pageSize: 100, locale: 'zh' }
+  )
+  view.showSsh([
+    {
+      id: 'orca-env:192.0.2.10:/data/warehouse',
+      label: '192.0.2.10 · warehouse',
+      host: '192.0.2.10',
+      path: '/data/warehouse',
+      source: 'orca',
+      transport: 'orca-env',
+      environment: '192.0.2.10',
+      connected: true
+    }
+  ])
+  const root = view.root as unknown as MiniElement
+  const dialogText = root.fullText()
+  assert.match(dialogText, /Orca 环境/)
+  assert.match(dialogText, /私钥路径（可选）/)
+  assert.equal(/SSH配置/.test(dialogText), false)
+
+  // Clicking Connect on the discovered Orca environment forwards transport: 'orca-env' and environment.
+  const pickBtn = root.querySelector('[data-act="ssh-pick"]')!
+  assert.ok(pickBtn)
+  pickBtn.click()
+  assert.deepEqual(connected[0], {
+    host: '192.0.2.10',
+    transport: 'orca-env',
+    environment: '192.0.2.10',
+    identityFile: undefined,
+    path: '/data/warehouse'
+  })
+
+  // Submitting the manual direct-connect form forwards transport: 'ssh' and identityFile.
+  root.querySelector('.dw-ssh-host')!.value = '198.51.100.12'
+  root.querySelector('.dw-ssh-user')!.value = 'alice'
+  root.querySelector('.dw-ssh-key')!.value = '~/.ssh/id_ed25519'
+  root.querySelector('.dw-ssh-path')!.value = '/srv/lake'
+  root.querySelector('[data-act="ssh-connect-custom"]')!.click()
+  assert.deepEqual(connected[1], {
+    host: '198.51.100.12',
+    transport: 'ssh',
+    environment: undefined,
+    identityFile: '~/.ssh/id_ed25519',
+    path: '/srv/lake'
+  })
+
+  // Sidebar badge switches cleanly between Chinese and English.
+  view.setSshBanner('192.0.2.10 (已连接)')
+  assert.equal(root.querySelector('.dw-ssh-badge-text')!.textContent, '远端: 192.0.2.10 (已连接)')
+  view.setLocale('en')
+  assert.equal(root.querySelector('.dw-ssh-badge-text')!.textContent, 'Remote: 192.0.2.10 (connected)')
 })

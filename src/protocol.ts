@@ -218,6 +218,33 @@ export interface LocateInput {
   sql?: string
   /** The file's own suffix, as the manifest matched it, e.g. `.parquet`; narrows the scan. */
   extension?: string
+  /** Optional focused workspace name/branch hints from `workspace.readContext` to disambiguate duplicate files across worktrees. */
+  displayName?: string
+  branch?: string
+}
+
+export interface StageBytesInput {
+  /** Per-upload token; a completed upload replaces any previous staged copy for the same editor tab. */
+  token: string
+  /** File extension with leading dot (e.g. `.parquet`, `.csv`), when known. */
+  extension?: string
+  /** Zero-based chunk index. */
+  chunkIndex: number
+  /** Total number of chunks in this upload. */
+  totalChunks: number
+  /** Base64-encoded chunk bytes. */
+  base64: string
+}
+
+export interface StageBytesOutput {
+  /** Virtual workspace id assigned once the final chunk completes. */
+  workspaceId?: string
+  /** Relative data filename inside the staged workspace once complete (e.g. `data.parquet`). */
+  filePath?: string
+  /** Total bytes written so far. */
+  bytes: number
+  /** True once the final chunk has been written and registered. */
+  done: boolean
 }
 
 export interface LocateOutput {
@@ -285,7 +312,10 @@ export interface SetRemoteEngineInput {
   engine: string
 }
 
-/** A direct SSH target (from Orca SSH environments, ~/.ssh/config, or saved custom connections). */
+/** Transport used to reach a remote server without reading ~/.ssh/config. */
+export type RemoteTransport = 'orca-env' | 'ssh'
+
+/** A remote server target (Orca connected environment or direct SSH host + remote directory). */
 export interface SshProfile {
   id: string
   label: string
@@ -294,10 +324,13 @@ export interface SshProfile {
   port?: number
   path: string
   engine?: string
+  transport?: RemoteTransport
+  environment?: string
+  identityFile?: string
 }
 
 export interface SshSource extends SshProfile {
-  source: 'orca' | 'ssh-config' | 'saved'
+  source: 'orca' | 'saved'
   connected?: boolean
 }
 
@@ -314,6 +347,9 @@ export interface SaveSshProfileInput {
   port?: number
   path: string
   engine?: string
+  transport?: RemoteTransport
+  environment?: string
+  identityFile?: string
 }
 
 export interface DeleteSshProfileInput {
@@ -344,11 +380,13 @@ declare module 'orca' {
     'workbench.exportChunk': { input: ExportChunkInput; output: ExportChunkOutput }
     /** Finds the workspace files a bytes document came from, by size and the hash of its ends. */
     'workbench.locate': { input: LocateInput; output: LocateOutput }
+    /** Stages directly-opened read-only file bytes in a private per-tab scratch workspace when no local workspace matches. */
+    'workbench.stageBytes': { input: StageBytesInput; output: StageBytesOutput }
     /** The DuckDB a remote workspace's queries use, and where that choice came from. */
     'workbench.remoteEngine': { input: RemoteEngineInput; output: RemoteEngineOutput }
     /** Gives one machine its own DuckDB path, or forgets it with an empty one. */
     'workbench.setRemoteEngine': { input: SetRemoteEngineInput; output: RemoteEngineOutput }
-    /** Lists discovered Orca SSH workspaces, ~/.ssh/config hosts, and saved SSH connections. */
+    /** Lists discovered Orca remote environments and saved direct server connections. */
     'workbench.sshSources': { input: Record<string, never>; output: SshSourcesOutput }
     /** Saves a custom SSH host + remote path profile and returns its virtual workspace id. */
     'workbench.saveSshProfile': { input: SaveSshProfileInput; output: { profile: SshProfile; workspaceId: string } }

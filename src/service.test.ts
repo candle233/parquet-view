@@ -1,6 +1,6 @@
 // Runs src/service.ts in Node with `orca plugin test`: the worker's handlers over a mock host and
 // an in-memory engine. Data files are made in the system temp folder, never inside the plugin.
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -636,4 +636,107 @@ test('startup ready barrier ensures early inspect and run wait for configured en
   cliEngine.finish(runId)
   await settle()
   await bench.dispose()
+})
+
+test('locate disambiguates identical files across worktrees via displayName/branch and omits choices when no local workspace matches', async () => {
+  const dirA = await mkdtemp(path.join(tmpdir(), 'data-workbench-wt-a-'))
+  const dirB = await mkdtemp(path.join(tmpdir(), 'data-workbench-wt-b-'))
+  const dirC = await mkdtemp(path.join(tmpdir(), 'data-workbench-wt-c-'))
+  roots.push(dirA, dirB, dirC)
+  await writeFile(path.join(dirA, 'metrics.csv'), 'id,v\n1,10\n')
+  await writeFile(path.join(dirB, 'metrics.csv'), 'id,v\n1,10\n')
+  await writeFile(path.join(dirC, 'other.csv'), 'x\n99\n')
+  const print = await fingerprintFile(path.join(dirA, 'metrics.csv'))
+
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [
+          { id: 'wa', kind: 'worktree', name: 'repo', path: dirA, branch: 'main', hostId: 'local' },
+          { id: 'wb', kind: 'worktree', name: 'repo', path: dirB, branch: 'feat', hostId: 'local' },
+          { id: 'wc', kind: 'folder', name: 'unrelated', path: dirC, branch: null, hostId: 'local' }
+        ],
+        truncated: false
+      }
+    }
+  })
+  const bench = new Workbench({ engine: new FakeEngine('wasm'), callerKey: (caller) => caller.contributionId })
+  const worker = await mountWorker({ default: (orca: OrcaWorkerApi) => bench.register(orca) }, { host })
+
+  // With branch hint -> resolves uniquely to wb without prompting.
+  const narrowed = await worker.request(
+    'workbench.locate',
+    { workspaceId: null, fingerprint: print, extension: '.csv', displayName: 'repo', branch: 'feat' },
+    { panel: EDITOR }
+  )
+  assert.deepEqual(narrowed, { root: dirB, workspaceId: 'wb', matches: ['metrics.csv'], truncated: false })
+
+  // Without hint -> offers ONLY the two matching worktrees, never unrelated dirC.
+  const ambiguous = await worker.request('workbench.locate', { workspaceId: null, fingerprint: print, extension: '.csv' }, { panel: EDITOR })
+  assert.equal(ambiguous.note, 'no-workspace')
+  assert.deepEqual(
+    ambiguous.choices?.map((c) => c.id),
+    ['wa', 'wb']
+  )
+
+  // File not in any local workspace -> returns no choices so opener stages bytes directly instead of prompting.
+  const { fingerprintOf } = await import('./fingerprint')
+  const outsidePrint = await fingerprintOf(new TextEncoder().encode('k,v\nremote,42\n'))
+  const missed = await worker.request('workbench.locate', { workspaceId: null, fingerprint: outsidePrint, extension: '.csv' }, { panel: EDITOR })
+  assert.equal(missed.note, 'no-workspace')
+  assert.equal(missed.choices, undefined)
+
+  await bench.dispose()
+})
+
+test('stageBytes creates a read-only scratch workspace for files outside local workspaces and cleans up on dispose', async () => {
+  const scratch = await mkdtemp(path.join(tmpdir(), 'data-workbench-stage-'))
+  roots.push(scratch)
+  const engine = new FakeEngine('wasm')
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [], truncated: false }
+    }
+  })
+  const bench = new Workbench({ engine, scratchDir: scratch, callerKey: (caller) => caller.contributionId })
+  const worker = await mountWorker({ default: (orca: OrcaWorkerApi) => bench.register(orca) }, { host })
+
+  const part1 = Buffer.from('id,name\n1,alice\n', 'utf8').toString('base64')
+  const part2 = Buffer.from('2,bob\n', 'utf8').toString('base64')
+  const r1 = await worker.request(
+    'workbench.stageBytes',
+    { token: 'tok1', extension: '.csv', chunkIndex: 0, totalChunks: 2, base64: part1 },
+    { panel: EDITOR }
+  )
+  assert.equal(r1.done, false)
+  const r2 = await worker.request(
+    'workbench.stageBytes',
+    { token: 'tok1', extension: '.csv', chunkIndex: 1, totalChunks: 2, base64: part2 },
+    { panel: EDITOR }
+  )
+  assert.equal(r2.done, true)
+  assert.ok(r2.workspaceId?.startsWith('staged://'))
+  assert.equal(r2.filePath, 'data.csv')
+
+  const files = await worker.request('workbench.files', { workspaceId: r2.workspaceId! }, { panel: EDITOR })
+  assert.equal(files.files.length, 1)
+  assert.equal(files.files[0].path, 'data.csv')
+  assert.equal(files.files[0].size, Buffer.byteLength('id,name\n1,alice\n2,bob\n', 'utf8'))
+
+  const inspected = await worker.request('workbench.inspect', { workspaceId: r2.workspaceId!, path: 'data.csv' }, { panel: EDITOR })
+  assert.equal(inspected.schema.title, 'Columns')
+
+  const { runId } = await worker.request(
+    'workbench.run',
+    { client: 'c1', workspaceId: r2.workspaceId!, sql: "SELECT * FROM read_csv_auto('data.csv')" },
+    { panel: EDITOR }
+  )
+  engine.finish(runId)
+  await settle()
+  assert.equal(engine.specs[0].cwd, files.root)
+
+  const stagedDir = files.root!
+  await bench.dispose()
+  const existsAfter = await stat(stagedDir).then(() => true, () => false)
+  assert.equal(existsAfter, false, 'staged scratch directory is removed on dispose')
 })

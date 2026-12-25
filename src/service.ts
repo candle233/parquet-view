@@ -2,12 +2,12 @@
 // The worker's own folder is Orca's, never the workspace's, so every engine session is given its
 // folder explicitly.
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, stat, type FileHandle } from 'node:fs/promises'
+import { appendFile, mkdir, open, rm, stat, writeFile, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi, PanelCaller, PanelRequestContext } from 'orca/worker'
 import { checkPaths } from './engine/diagnostics'
-import { listDataFiles } from './engine/files'
+import { dataFileKind, listDataFiles } from './engine/files'
 import { locateFile } from './engine/locate'
 import type { RemoteChoices } from './engine/remote/choices'
 import { remoteKind } from './engine/remote/files'
@@ -53,6 +53,8 @@ import type {
   SetRemoteEngineInput,
   SshProfile,
   SshSourcesOutput,
+  StageBytesInput,
+  StageBytesOutput,
   SummarizeInput,
   SummarizeOutput
 } from './protocol'
@@ -87,12 +89,10 @@ export interface WorkbenchDeps {
   sshEngine?: (target: SshTarget, hostId: string) => SqlEngine | Promise<SqlEngine>
   /** Optional SSH runner injected into default SshEngine instances. */
   sshRunner?: SshRunner
-  /** Persisted custom SSH profiles. */
+  /** Persisted custom remote server profiles. */
   sshProfiles?: SshProfileStore
-  /** Optional Orca CLI runner for discovering Orca SSH hosts/worktrees. */
+  /** Optional Orca CLI runner for discovering connected Orca remote environments/worktrees. */
   runOrcaCli?: CliJsonRunner
-  /** Optional custom path to ~/.ssh/config for tests. */
-  sshConfigPath?: string
   /** Closes the terminals those remote engines use, when the worker stops. */
   closeRemotes?: () => Promise<void>
   /** Per-machine choices, so each server can have a DuckDB path of its own. */
@@ -128,8 +128,26 @@ const ROOT_TTL_MS = 5_000
 
 /** What `files.saveAs` accepts; a larger export stays where the worker wrote it, with its path shown. */
 const MAX_SAVE_AS_BYTES = 16 * 1024 * 1024
+/** Hard ceiling on staged read-only bytes per directly-opened data file (matches MAX_DIRECT_BYTES). */
+const MAX_STAGE_BYTES = 64 * 1024 * 1024
 /** Base64 makes a chunk a third larger, so this keeps one answer well inside 1 MiB. */
 const EXPORT_CHUNK_BYTES = 512 * 1024
+
+/** Picks a safe data extension from an explicit hint or the leading magic bytes of the opened file. */
+function stagedExtensionFor(hint: string | undefined, firstChunk: Buffer): string {
+  const cleaned = typeof hint === 'string' ? hint.trim().toLowerCase() : ''
+  const dotted = cleaned === '' ? '' : cleaned.startsWith('.') ? cleaned : `.${cleaned}`
+  if (/^\.[a-z0-9]{1,12}$/.test(dotted) && dataFileKind(`data${dotted}`) !== null) return dotted
+  if (firstChunk.length >= 4 && firstChunk.subarray(0, 4).toString('ascii') === 'PAR1') return '.parquet'
+  if (firstChunk.length >= 16 && firstChunk.subarray(0, 16).toString('ascii') === 'SQLite format 3\0') return '.sqlite'
+  if (firstChunk.length >= 4 && firstChunk[0] === 0x4f && firstChunk[1] === 0x62 && firstChunk[2] === 0x6a && firstChunk[3] === 0x01) {
+    return '.avro'
+  }
+  if (firstChunk.length >= 12 && firstChunk.subarray(8, 12).toString('ascii') === 'DUCK') return '.duckdb'
+  const head = firstChunk.subarray(0, 64).toString('utf8').trimStart()
+  if (head.startsWith('{') || head.startsWith('[')) return '.json'
+  return '.csv'
+}
 
 const EXPORT_MIME: Record<ExportFormat, string> = {
   csv: 'text/csv',
@@ -211,7 +229,6 @@ export class Workbench {
   private readonly sshRunner?: SshRunner
   private readonly sshProfiles?: SshProfileStore
   private readonly runOrcaCli?: CliJsonRunner
-  private readonly sshConfigPath?: string
   private readonly remoteChoices?: RemoteChoices
   private readonly closeRemotes?: () => Promise<void>
   /** The engine serving each remote workspace, kept so its terminal or SSH config outlives a page or a run. */
@@ -222,6 +239,9 @@ export class Workbench {
   private readonly latest = new Map<string, string>()
   private readonly roots = new Map<string, { root: string; at: number }>()
   private readonly lifelines = new Map<string, Set<AbortSignal>>()
+  /** Private read-only staged workspaces created for directly-opened files outside local workspaces. */
+  private readonly staged = new Map<string, { owner: string; dir: string; fileName: string }>()
+  private readonly stagingUploads = new Map<string, { owner: string; dir: string; fileName: string; fullPath: string; bytes: number; nextChunk: number }>()
 
   constructor(deps: WorkbenchDeps) {
     this.engine = deps.engine
@@ -236,7 +256,6 @@ export class Workbench {
     this.sshRunner = deps.sshRunner
     this.sshProfiles = deps.sshProfiles
     this.runOrcaCli = deps.runOrcaCli
-    this.sshConfigPath = deps.sshConfigPath
     this.remoteChoices = deps.remoteChoices
     this.closeRemotes = deps.closeRemotes
   }
@@ -254,6 +273,7 @@ export class Workbench {
     orca.panels.handle('workbench.export', (input: ExportInput, ctx) => this.exportRun(input, ctx))
     orca.panels.handle('workbench.exportChunk', (input: ExportChunkInput, ctx) => this.exportChunk(input, ctx))
     orca.panels.handle('workbench.locate', (input: LocateInput) => this.locate(input))
+    orca.panels.handle('workbench.stageBytes', (input: StageBytesInput, ctx) => this.stageBytes(input, ctx))
     orca.panels.handle('workbench.remoteEngine', (input: RemoteEngineInput) => this.remoteEngineState(input))
     orca.panels.handle('workbench.setRemoteEngine', (input: SetRemoteEngineInput) => this.setRemoteEngine(input))
     orca.panels.handle('workbench.sshSources', () => this.sshSources())
@@ -278,6 +298,8 @@ export class Workbench {
     await this.sqliteEngine.close(owner).catch(() => undefined)
     // A remote workspace's terminal or SSH session is the editor's, so it goes with the editor.
     for (const engine of this.remotes.values()) await engine.close(owner).catch(() => undefined)
+    // Remove staged temporary files after engines have released their file handles.
+    await this.cleanupStagedForOwner(owner)
   }
 
   /** The worker is stopping: every engine process goes with it, and every terminal it opened. */
@@ -289,6 +311,31 @@ export class Workbench {
     await this.sqliteEngine.dispose().catch(() => undefined)
     await this.engine.dispose()
     await this.closeRemotes?.().catch(() => undefined)
+    await this.cleanupAllStaged()
+  }
+
+  private async cleanupStagedForOwner(owner: string, keepWorkspaceId?: string): Promise<void> {
+    const dirsToRemove: string[] = []
+    for (const [id, entry] of this.staged) {
+      if (entry.owner === owner && id !== keepWorkspaceId) {
+        this.staged.delete(id)
+        dirsToRemove.push(entry.dir)
+      }
+    }
+    for (const [key, upload] of this.stagingUploads) {
+      if (upload.owner === owner) {
+        this.stagingUploads.delete(key)
+        dirsToRemove.push(upload.dir)
+      }
+    }
+    await Promise.all(dirsToRemove.map((dir) => rm(dir, { recursive: true, force: true }).catch(() => undefined)))
+  }
+
+  private async cleanupAllStaged(): Promise<void> {
+    const dirsToRemove = [...[...this.staged.values()].map((e) => e.dir), ...[...this.stagingUploads.values()].map((e) => e.dir)]
+    this.staged.clear()
+    this.stagingUploads.clear()
+    await Promise.all(dirsToRemove.map((dir) => rm(dir, { recursive: true, force: true }).catch(() => undefined)))
   }
 
   /**
@@ -323,6 +370,8 @@ export class Workbench {
         remote: { hostId: sshHostIdOf(sshTarget), folder: sshTarget.path, sshTarget }
       }
     }
+    const staged = this.staged.get(workspaceId)
+    if (staged !== undefined) return { root: staged.dir }
     const cached = this.roots.get(workspaceId)
     if (cached && Date.now() - cached.at < ROOT_TTL_MS) return { root: cached.root }
     const { workspaces } = await this.orca!.host.call('workspace.list', {})
@@ -338,11 +387,14 @@ export class Workbench {
       })
       // Two machines can hold the same folder path; guessing between them is worse than saying so.
       const byPath = matching.find((row) => isLocalHost(row.hostId)) ?? (matching.length === 1 ? matching[0] : undefined)
-      if (byPath === undefined) {
-        this.log?.(`no workspace ${workspaceId}; Orca lists ${workspaces.map((row) => `${row.id} → ${row.path}`).join(' | ')}`)
-        return { root: null, note: 'unknown-workspace' }
+      if (byPath !== undefined) return this.placed(workspaceId, byPath)
+      if (this.orca!.host.has('project.list')) {
+        const listed = await this.orca!.host.call('project.list', {}).catch(() => null)
+        const proj = listed?.projects.find((row) => isLocalHost(row.hostId) && (row.id === workspaceId || normalizePath(row.path) === wanted))
+        if (proj) return this.placed(workspaceId, { path: proj.path, hostId: proj.hostId })
       }
-      return this.placed(workspaceId, byPath)
+      this.log?.(`no workspace ${workspaceId}; Orca lists ${workspaces.map((row) => `${row.id} → ${row.path}`).join(' | ')}`)
+      return { root: null, note: 'unknown-workspace' }
     }
     return this.placed(workspaceId, workspace)
   }
@@ -358,13 +410,34 @@ export class Workbench {
     return { root: workspace.path }
   }
 
+  /** All local workspaces (and local project folders) Orca knows about, deduplicated by path. */
+  private async allLocalWorkspaces(): Promise<{ id: string; name: string; path: string; branch: string | null }[]> {
+    const { workspaces } = await this.orca!.host.call('workspace.list', {})
+    const out: { id: string; name: string; path: string; branch: string | null }[] = []
+    const seen = new Set<string>()
+    for (const row of workspaces) {
+      if (!isLocalHost(row.hostId)) continue
+      const norm = normalizePath(row.path)
+      if (!norm || seen.has(norm)) continue
+      seen.add(norm)
+      out.push({ id: row.id, name: row.name, path: row.path, branch: row.branch ?? null })
+    }
+    if (this.orca!.host.has('project.list')) {
+      const listed = await this.orca!.host.call('project.list', {}).catch(() => null)
+      for (const proj of listed?.projects ?? []) {
+        if (!isLocalHost(proj.hostId)) continue
+        const norm = normalizePath(proj.path)
+        if (!norm || seen.has(norm)) continue
+        seen.add(norm)
+        out.push({ id: proj.path, name: proj.name, path: proj.path, branch: null })
+      }
+    }
+    return out
+  }
+
   /** The local workspaces Orca lists, for a frame that could not name one. */
   private async localChoices(): Promise<{ id: string; name: string; path: string }[]> {
-    const { workspaces } = await this.orca!.host.call('workspace.list', {})
-    return workspaces
-      .filter((row) => isLocalHost(row.hostId))
-      .slice(0, 12)
-      .map((row) => ({ id: row.id, name: row.name, path: row.path }))
+    return (await this.allLocalWorkspaces()).slice(0, 12).map(({ id, name, path: folder }) => ({ id, name, path: folder }))
   }
 
   /** The workspace on another machine, and the engine that reads it there. */
@@ -740,7 +813,7 @@ export class Workbench {
       unique?: LocateOutput
       offered: { id: string; name: string; path: string }[]
     }> => {
-      const choices = await this.localChoices().catch(() => [])
+      const choices = await this.allLocalWorkspaces().catch(() => [])
       const candidates = excludeRoot ? choices.filter((c) => normalizePath(c.path) !== normalizePath(excludeRoot)) : choices
       const scanned = await Promise.all(
         candidates.map(async (choice) => {
@@ -750,6 +823,7 @@ export class Workbench {
       )
       const hits = scanned.filter((h): h is NonNullable<typeof h> => h !== null)
       if (hits.length === 1) {
+        this.roots.set(hits[0].choice.id, { root: hits[0].choice.path, at: Date.now() })
         return {
           unique: {
             root: hits[0].choice.path,
@@ -757,7 +831,43 @@ export class Workbench {
             matches: hits[0].matches,
             truncated: hits[0].truncated
           },
-          offered: choices
+          offered: []
+        }
+      }
+      if (hits.length > 1) {
+        // Disambiguate identical files across git worktrees using the focused workspace context when available.
+        let hintName = input.displayName?.trim() || ''
+        let hintBranch = input.branch?.trim() || ''
+        if (!hintName && !hintBranch && this.orca!.host.has('workspace.readContext')) {
+          const ctx = await this.orca!.host.call('workspace.readContext', undefined).catch(() => null)
+          hintName = ctx?.displayName?.trim() || ''
+          hintBranch = ctx?.branch?.trim() || ''
+        }
+        const matchedByCtx =
+          hintName || hintBranch
+            ? hits.filter((h) => {
+                const nameMatches =
+                  hintName !== '' &&
+                  (h.choice.name === hintName || path.basename(h.choice.path) === hintName || h.choice.name.includes(hintName))
+                const branchMatches = hintBranch !== '' && h.choice.branch === hintBranch
+                return hintName && hintBranch ? nameMatches && branchMatches : nameMatches || branchMatches
+              })
+            : []
+        if (matchedByCtx.length === 1) {
+          this.roots.set(matchedByCtx[0].choice.id, { root: matchedByCtx[0].choice.path, at: Date.now() })
+          return {
+            unique: {
+              root: matchedByCtx[0].choice.path,
+              workspaceId: matchedByCtx[0].choice.id,
+              matches: matchedByCtx[0].matches,
+              truncated: matchedByCtx[0].truncated
+            },
+            offered: []
+          }
+        }
+        // Only offer workspaces that actually contained the file (never unrelated workspaces).
+        return {
+          offered: hits.map((h) => ({ id: h.choice.id, name: h.choice.name, path: h.choice.path }))
         }
       }
       if (hits.length === 0 && typeof input.sql === 'string' && input.sql.trim() !== '') {
@@ -776,6 +886,7 @@ export class Workbench {
             )
           ).filter((c): c is NonNullable<typeof c> => c !== null)
           if (bySqlPath.length === 1) {
+            this.roots.set(bySqlPath[0].id, { root: bySqlPath[0].path, at: Date.now() })
             return {
               unique: {
                 root: bySqlPath[0].path,
@@ -783,12 +894,14 @@ export class Workbench {
                 matches: [],
                 truncated: false
               },
-              offered: choices
+              offered: []
             }
           }
         }
       }
-      return { offered: hits.length > 1 ? hits.map((h) => h.choice) : choices }
+      // Every local workspace was already searched and none matched: do not prompt the user to pick
+      // one of those non-matching workspaces so the opener can stage the file bytes directly.
+      return { offered: [] }
     }
 
     if (!input || typeof input.workspaceId !== 'string') {
@@ -817,6 +930,73 @@ export class Workbench {
     const fallback = await searchAllLocal(place.root)
     if (fallback.unique) return fallback.unique
     return { root: place.root, matches: found.matches, truncated: found.truncated }
+  }
+
+  /**
+   * Stages directly-opened read-only file bytes in a private per-tab scratch directory so a file
+   * located outside local workspaces (or on a remote server, <= 64 MiB) still opens and queries
+   * immediately without asking the user to pick a workspace.
+   */
+  private async stageBytes(input: StageBytesInput, ctx: PanelRequestContext): Promise<StageBytesOutput> {
+    const owner = this.callerKey(ctx.panel)
+    this.watch(owner, ctx.signal)
+    const safeToken = typeof input?.token === 'string' ? input.token.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) : ''
+    if (safeToken === '') throw refusal('invalid_params', 'workbench.stageBytes needs a valid token.')
+    if (
+      !Number.isInteger(input.chunkIndex) ||
+      !Number.isInteger(input.totalChunks) ||
+      input.totalChunks < 1 ||
+      input.chunkIndex < 0 ||
+      input.chunkIndex >= input.totalChunks ||
+      typeof input.base64 !== 'string'
+    ) {
+      throw refusal('invalid_params', 'Invalid chunk metadata for workbench.stageBytes.')
+    }
+    const chunk = Buffer.from(input.base64, 'base64')
+    const safeOwner = owner.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'tab'
+    const uploadKey = `${safeOwner}:${safeToken}`
+
+    let upload = this.stagingUploads.get(uploadKey)
+    if (input.chunkIndex === 0) {
+      if (upload) {
+        this.stagingUploads.delete(uploadKey)
+        await rm(upload.dir, { recursive: true, force: true }).catch(() => undefined)
+      }
+      if (chunk.length > MAX_STAGE_BYTES) {
+        throw refusal('invalid_params', `Staged file exceeds the ${MAX_STAGE_BYTES} byte limit.`)
+      }
+      const ext = stagedExtensionFor(input.extension, chunk)
+      const dir = path.join(this.scratchDir, 'staged', safeOwner, safeToken)
+      const fileName = `data${ext}`
+      const fullPath = path.join(dir, fileName)
+      await mkdir(dir, { recursive: true })
+      await writeFile(fullPath, chunk)
+      upload = { owner, dir, fileName, fullPath, bytes: chunk.length, nextChunk: 1 }
+      this.stagingUploads.set(uploadKey, upload)
+    } else {
+      if (!upload || upload.owner !== owner || upload.nextChunk !== input.chunkIndex) {
+        throw refusal('invalid_params', 'Unexpected chunk index for workbench.stageBytes.')
+      }
+      if (upload.bytes + chunk.length > MAX_STAGE_BYTES) {
+        this.stagingUploads.delete(uploadKey)
+        await rm(upload.dir, { recursive: true, force: true }).catch(() => undefined)
+        throw refusal('invalid_params', `Staged file exceeds the ${MAX_STAGE_BYTES} byte limit.`)
+      }
+      await appendFile(upload.fullPath, chunk)
+      upload.bytes += chunk.length
+      upload.nextChunk++
+    }
+
+    if (input.chunkIndex < input.totalChunks - 1) {
+      return { bytes: upload.bytes, done: false }
+    }
+
+    this.stagingUploads.delete(uploadKey)
+    const workspaceId = `staged://${safeOwner}/${safeToken}`
+    this.staged.set(workspaceId, { owner, dir: upload.dir, fileName: upload.fileName })
+    // Release any older staged copy for this tab once the new copy is ready.
+    await this.cleanupStagedForOwner(owner, workspaceId)
+    return { workspaceId, filePath: upload.fileName, bytes: upload.bytes, done: true }
   }
 
   /** A data file's schema, and a Parquet file's metadata, read where the file is. */
@@ -943,23 +1123,22 @@ export class Workbench {
     return this.remoteEngineState({ workspaceId })
   }
 
-  /** Lists Orca SSH workspaces, ~/.ssh/config hosts, and saved SSH connection profiles. */
+  /** Lists connected Orca remote environments and saved direct server connection profiles. */
   private async sshSources(): Promise<SshSourcesOutput> {
     const sources = await listAllSshSources({
       profiles: this.sshProfiles,
-      runOrcaCli: this.runOrcaCli,
-      sshConfigPath: this.sshConfigPath
+      runOrcaCli: this.runOrcaCli
     })
     return { sources }
   }
 
-  /** Saves a custom SSH host + remote path profile and returns its virtual workspace id. */
+  /** Saves a custom remote server + directory profile and returns its virtual workspace id. */
   private async saveSshProfile(input: SaveSshProfileInput): Promise<{ profile: SshProfile; workspaceId: string }> {
     if (!input || typeof input.host !== 'string' || input.host.trim() === '') {
-      throw refusal('invalid_params', '请填写 SSH 主机名或 IP（例如 user@host 或 ~/.ssh/config 中的 Host 别名）。')
+      throw refusal('invalid_params', '请填写服务器地址或 IP（例如 192.0.2.10）。')
     }
     if (typeof input.path !== 'string' || input.path.trim() === '') {
-      throw refusal('invalid_params', '请填写远端目录路径（例如 /data/parquet 或 ~）。')
+      throw refusal('invalid_params', '请填写远端目录路径（例如 /data/lake 或 ~）。')
     }
     const profile: SshProfile = this.sshProfiles
       ? await this.sshProfiles.save(input)
@@ -970,7 +1149,10 @@ export class Workbench {
           path: input.path.trim(),
           ...(input.user?.trim() ? { user: input.user.trim() } : {}),
           ...(input.port ? { port: input.port } : {}),
-          ...(input.engine?.trim() ? { engine: input.engine.trim() } : {})
+          ...(input.engine?.trim() ? { engine: input.engine.trim() } : {}),
+          ...(input.transport ? { transport: input.transport } : {}),
+          ...(input.environment?.trim() ? { environment: input.environment.trim() } : {}),
+          ...(input.identityFile?.trim() ? { identityFile: input.identityFile.trim() } : {})
         }
     return { profile, workspaceId: encodeSshWorkspaceId(profile) }
   }

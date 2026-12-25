@@ -91,6 +91,8 @@ export type DataFileBanner =
 export interface DataFileOpenerHost {
   locate(input: LocateInput): Promise<LocateOutput>
   inspect(input: InspectInput): Promise<InspectOutput>
+  /** Optional read-only staging fallback when the file lives outside all local workspaces (e.g. remote host or standalone folder). */
+  stageBytes?(bytes: Uint8Array, extension?: string): Promise<{ workspaceId: string; filePath: string }>
 }
 
 export interface DataFileOpenerTarget {
@@ -109,6 +111,8 @@ export interface DataFileOpenerTarget {
 export interface DataFileOpenerOptions {
   extension?: string
   initialWorkspaceId: string | null
+  displayName?: string
+  branch?: string
   timeoutMs?: number
   fingerprint?: (bytes: Uint8Array) => Promise<FileFingerprint>
 }
@@ -151,7 +155,12 @@ export function createDataFileOpener(
 
   const isStale = (gen: number): boolean => disposed || gen !== openGen
 
-  const openMatchedFile = async (filePath: string, gen: number, isReload: boolean): Promise<void> => {
+  const openMatchedFile = async (
+    filePath: string,
+    gen: number,
+    isReload: boolean,
+    opts?: { staged?: boolean }
+  ): Promise<void> => {
     if (isStale(gen)) return
     const kind = kindOfDataFile(filePath)
     const file: DataFile = { path: filePath, kind, size: currentBytes.length }
@@ -198,7 +207,9 @@ export function createDataFileOpener(
     }
 
     const m = messages(target.getLocale())
-    target.notice(isReload ? m.noticeFileReloaded(filePath) : m.noticeFileOpened(filePath))
+    target.notice(
+      isReload ? m.noticeFileReloaded(filePath) : opts?.staged ? m.noticeFileOpenedStaged : m.noticeFileOpened(filePath)
+    )
     await Promise.all([target.runSql(sqlToRun, { autoLimit: true }), filesPromise])
   }
 
@@ -234,6 +245,26 @@ export function createDataFileOpener(
       })
       await target.loadFiles(null).catch(() => undefined)
       return
+    }
+
+    // Not found in any local workspace (e.g. file lives on a remote host or outside registered workspaces):
+    // stage the received bytes read-only so the query workbench opens and previews immediately!
+    if (host.stageBytes && bytes.length <= MAX_DIRECT_BYTES) {
+      try {
+        const staged = await host.stageBytes(bytes, options.extension)
+        if (isStale(gen)) return
+        workspaceId = staged.workspaceId
+        await openMatchedFile(staged.filePath, gen, isReload, { staged: true })
+        return
+      } catch (error) {
+        if (isStale(gen)) return
+        target.setBanner({
+          kind: 'error',
+          message: messageOf(error),
+          retry: () => void openBytes(bytes, isReload)
+        })
+        return
+      }
     }
 
     target.setBanner({ kind: 'unlocated', bytes: bytes.length, located })
@@ -301,7 +332,13 @@ export function createDataFileOpener(
     let located: LocateOutput
     try {
       located = await withTimeout(
-        host.locate({ workspaceId, fingerprint: print, extension: options.extension }),
+        host.locate({
+          workspaceId,
+          fingerprint: print,
+          extension: options.extension,
+          ...(options.displayName ? { displayName: options.displayName } : {}),
+          ...(options.branch ? { branch: options.branch } : {})
+        }),
         timeoutMs,
         () => {
           const m = messages(target.getLocale())

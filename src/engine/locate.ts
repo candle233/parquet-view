@@ -10,9 +10,25 @@ import { dataFileKind } from './files'
 /** How much of each end is hashed, and read back. */
 export { EDGE_BYTES }
 /** Files read in one answer; past this the caller is told the answer may be missing one. */
-const MAX_CANDIDATES = 64
+const MAX_CANDIDATES = 256
 const MAX_DEPTH = 24
-const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'target', '__pycache__', 'venv', 'coverage'])
+const SKIPPED_DIRS = new Set([
+  '.git',
+  '.hg',
+  '.svn',
+  'node_modules',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.tox',
+  '.vscode',
+  '.idea',
+  '.cursor',
+  '.agents'
+])
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 
@@ -57,6 +73,9 @@ export async function locateFile(
   const matches: string[] = []
   let asked = 0
   let truncated = false
+  const visitedDirs = new Set<string>()
+  const rootReal = await fs.realpath(root).catch(() => root)
+  visitedDirs.add(rootReal)
 
   const walk = async (dir: string, depth: number): Promise<void> => {
     let handle: Awaited<ReturnType<typeof fs.opendir>>
@@ -67,18 +86,31 @@ export async function locateFile(
     }
     for await (const entry of handle) {
       if (truncated) break
-      if (entry.isSymbolicLink()) continue
-      if (entry.isDirectory()) {
-        if (entry.name.startsWith('.') || SKIPPED_DIRS.has(entry.name) || depth >= MAX_DEPTH) continue
-        await walk(path.join(dir, entry.name), depth + 1)
+      const full = path.join(dir, entry.name)
+      let isDir = entry.isDirectory()
+      let isFile = entry.isFile()
+      let info: Awaited<ReturnType<typeof fs.stat>> | null = null
+      if (entry.isSymbolicLink()) {
+        info = await fs.stat(full).catch(() => null)
+        if (info === null) continue
+        isDir = info.isDirectory()
+        isFile = info.isFile()
+      }
+      if (isDir) {
+        if (SKIPPED_DIRS.has(entry.name) || depth >= MAX_DEPTH) continue
+        if (entry.isSymbolicLink()) {
+          const real = await fs.realpath(full).catch(() => null)
+          if (!real || visitedDirs.has(real)) continue
+          visitedDirs.add(real)
+        }
+        await walk(full, depth + 1)
         continue
       }
-      if (!entry.isFile()) continue
+      if (!isFile) continue
       const lower = entry.name.toLowerCase()
       // The kind the manifest matched, when there is one; otherwise anything the workbench lists.
       if (wanted ? !lower.endsWith(wanted) : dataFileKind(entry.name) === null) continue
-      const full = path.join(dir, entry.name)
-      const info = await fs.stat(full).catch(() => null)
+      if (info === null) info = await fs.stat(full).catch(() => null)
       if (info === null || info.size !== print.bytes) continue
       if (asked++ >= maxFiles) {
         truncated = true

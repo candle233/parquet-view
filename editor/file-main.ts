@@ -15,16 +15,37 @@ const extensionOf = (fileType: string | undefined): string | undefined =>
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
+/** Chunk size for staging read-only bytes in the worker (512 KiB raw ≈ 683 KiB base64, well below 1 MiB IPC). */
+const STAGE_CHUNK_BYTES = 512 * 1024
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = ''
+  const step = 0x4000
+  for (let i = 0; i < bytes.length; i += step) {
+    const slice = bytes.subarray(i, Math.min(i + step, bytes.length))
+    bin += String.fromCharCode(...slice)
+  }
+  return btoa(bin)
+}
+
+function randomToken(): string {
+  const buf = new Uint8Array(8)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(buf)
+  } else {
+    for (let i = 0; i < buf.length; i++) buf[i] = Math.floor(Math.random() * 256)
+  }
+  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 async function boot(): Promise<void> {
   prepareWorkbenchDocument()
 
   // Resolves once the theme and the first bytes document are in; never writes back to the data file.
   const doc = await startBytes()
 
-  const initialWorkspaceId: string | null = await orca.host
-    .call('workspace.readContext', undefined)
-    .then((context) => context?.workspaceId ?? null)
-    .catch(() => null)
+  const initialCtx = await orca.host.call('workspace.readContext', undefined).catch(() => null)
+  const initialWorkspaceId: string | null = initialCtx?.workspaceId ?? null
 
   let activeFile: DataFile | null = null
 
@@ -48,7 +69,27 @@ async function boot(): Promise<void> {
 
   const host: DataFileOpenerHost = {
     locate: (input) => orca.plugin.request('workbench.locate', input),
-    inspect: (input) => orca.plugin.request('workbench.inspect', input)
+    inspect: (input) => orca.plugin.request('workbench.inspect', input),
+    stageBytes: async (bytes, extension) => {
+      const token = randomToken()
+      const totalChunks = Math.max(1, Math.ceil(bytes.length / STAGE_CHUNK_BYTES))
+      let last: { workspaceId?: string; filePath?: string; done: boolean } = { done: false }
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        const start = chunkIndex * STAGE_CHUNK_BYTES
+        const slice = bytes.subarray(start, Math.min(start + STAGE_CHUNK_BYTES, bytes.length))
+        last = await orca.plugin.request('workbench.stageBytes', {
+          token,
+          ...(extension ? { extension } : {}),
+          chunkIndex,
+          totalChunks,
+          base64: uint8ToBase64(slice)
+        })
+      }
+      if (!last.done || !last.workspaceId || !last.filePath) {
+        throw new Error('Failed to stage file bytes for direct query.')
+      }
+      return { workspaceId: last.workspaceId, filePath: last.filePath }
+    }
   }
 
   const opener = createDataFileOpener(
@@ -70,7 +111,9 @@ async function boot(): Promise<void> {
     },
     {
       extension: extensionOf(doc.fileType),
-      initialWorkspaceId
+      initialWorkspaceId,
+      displayName: initialCtx?.displayName,
+      branch: initialCtx?.branch
     }
   )
 

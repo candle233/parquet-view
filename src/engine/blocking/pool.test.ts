@@ -118,11 +118,11 @@ test('a query cancelled while its process is still starting never runs', async (
 
 test('an owner that asks nothing for the idle time loses its process and its results', async () => {
   const cwd = await workspace()
-  const pool = engine({ idleMs: 200 })
+  const pool = engine({ idleMs: 500 })
   await pool.run(spec(cwd, 'p1', 'r1', 'SELECT 1'))
   await pool.warm(cwd)
   assert.equal(pool.childCount, 2)
-  await delay(600)
+  await delay(900)
   assert.equal(pool.childCount, 0)
   await assert.rejects(pool.page(pageOf('p1', 'r1')), codeIs('unknown-run'))
 })

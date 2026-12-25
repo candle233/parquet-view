@@ -42,13 +42,15 @@ test('finds the files under the root that match, by suffix, skipping what the li
   different[0] = 9
   make('workspace/data/other.parquet', different)
   make('workspace/data/notes.csv', content)
+  make('workspace/build/output.parquet', content)
   make('workspace/node_modules/inside.parquet', content)
+  make('workspace/.git/hidden.parquet', content)
   const print = await fingerprintFile(wanted)
   const found = await locateFile(root, print, '.parquet')
-  assert.deepEqual(found.matches, ['backup/sales.parquet', 'data/sales.parquet'])
+  assert.deepEqual(found.matches, ['backup/sales.parquet', 'build/output.parquet', 'data/sales.parquet'])
   assert.equal(found.truncated, false)
   // Without the suffix, files of every listed kind are asked.
-  assert.deepEqual((await locateFile(root, print)).matches, ['backup/sales.parquet', 'data/notes.csv', 'data/sales.parquet'])
+  assert.deepEqual((await locateFile(root, print)).matches, ['backup/sales.parquet', 'build/output.parquet', 'data/notes.csv', 'data/sales.parquet'])
   assert.deepEqual((await locateFile(root, print, '.tsv')).matches, [])
 })
 

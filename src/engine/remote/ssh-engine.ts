@@ -1,5 +1,7 @@
-// Direct SSH remote query engine: executes DuckDB (Parquet/CSV/JSON/Avro/DuckDB) and read-only
-// SQLite (via remote python3 stdlib sqlite3) directly on the remote SSH host over `ssh -T sh -s`.
+// Direct remote query engine: executes DuckDB (Parquet/CSV/JSON/Avro/DuckDB) and read-only
+// SQLite (via remote python3 stdlib sqlite3) directly on a remote server — either through
+// Orca's already-connected remote environment (`orca terminal --environment <env>`) or via
+// direct OpenSSH (`ssh -F none`, never reading ~/.ssh/config).
 //
 // Zero full-file downloads: only metadata (DESCRIBE / parquet_metadata / sqlite_master) and the
 // requested page (LIMIT N OFFSET M) travel back over stdout.
@@ -23,6 +25,7 @@ import {
 } from '../types'
 import { remoteListingCommand, parseRemoteListing } from './files'
 import { chooseEnginePath, engineProbeScript, whereItLooked } from './find-engine'
+import { OrcaEnvRunner } from './orca-env-runner'
 import { quoteForShell } from './shell'
 import type { SshTarget } from './ssh-discovery'
 
@@ -63,9 +66,36 @@ interface PersistentShell {
   onClose: ((reason: string) => void) | null
 }
 
+/** Builds direct OpenSSH CLI args with `-F none` so OpenSSH never reads `~/.ssh/config`. */
+export function buildDirectSshArgs(target: SshTarget): string[] {
+  const dest = target.user && !target.host.includes('@') ? `${target.user}@${target.host}` : target.host
+  const identity = target.identityFile?.trim()
+  return [
+    '-F',
+    'none',
+    '-C',
+    '-o',
+    'BatchMode=yes',
+    '-o',
+    'ConnectTimeout=10',
+    '-o',
+    'StrictHostKeyChecking=accept-new',
+    '-o',
+    'ClearAllForwardings=yes',
+    '-o',
+    'ServerAliveInterval=30',
+    '-T',
+    ...(identity ? ['-i', identity, '-o', 'IdentitiesOnly=yes'] : []),
+    ...(target.port ? ['-p', String(target.port)] : []),
+    dest,
+    'sh',
+    '-s'
+  ]
+}
+
 /**
- * Default SSH runner backed by the system OpenSSH `ssh` client (Windows/macOS/Linux).
- * Reuses one persistent `ssh -T sh -s` session per host so subsequent list/query/page/inspect
+ * Direct OpenSSH runner (`ssh -F none`, never reading ~/.ssh/config).
+ * Reuses one persistent `ssh -F none -T sh -s` session per host/key so subsequent list/query/page/inspect
  * calls execute in milliseconds without paying a full SSH handshake on every request.
  */
 export class OpenSshRunner implements SshRunner {
@@ -74,7 +104,7 @@ export class OpenSshRunner implements SshRunner {
   constructor(private readonly sshBin = 'ssh') {}
 
   private keyOf(target: SshTarget): string {
-    return `${target.user ?? ''}@${target.host}:${target.port ?? 22}`
+    return `${target.user ?? ''}@${target.host}:${target.port ?? 22}:${target.identityFile ?? ''}`
   }
 
   private drop(key: string, shell: PersistentShell): void {
@@ -96,23 +126,7 @@ export class OpenSshRunner implements SshRunner {
   private acquire(key: string, target: SshTarget): PersistentShell {
     const existing = this.pool.get(key)
     if (existing && existing.alive) return existing
-    const dest = target.user ? `${target.user}@${target.host}` : target.host
-    const args = [
-      '-C',
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'ConnectTimeout=10',
-      '-o',
-      'ClearAllForwardings=yes',
-      '-o',
-      'ServerAliveInterval=30',
-      '-T',
-      ...(target.port ? ['-p', String(target.port)] : []),
-      dest,
-      'sh',
-      '-s'
-    ]
+    const args = buildDirectSshArgs(target)
     const child: ChildProcess = spawn(this.sshBin, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     const shell: PersistentShell = {
       child,
@@ -240,13 +254,13 @@ export class OpenSshRunner implements SshRunner {
 
         const frame = [
           `_dw_f="/tmp/dw_s_${token}.sh"; _dw_o="/tmp/dw_s_${token}.out"; _dw_e="/tmp/dw_s_${token}.err"`,
-          `printf '%s' ${quoteForShell(scriptB64)} | base64 -d > "$_dw_f"`,
+          `printf '%s' ${quoteForShell(scriptB64)} > "$_dw_f.b64" && (base64 -d < "$_dw_f.b64" > "$_dw_f" 2>/dev/null || base64 -D < "$_dw_f.b64" > "$_dw_f")`,
           `sh "$_dw_f" > "$_dw_o" 2> "$_dw_e"`,
           `_dw_c=$?`,
           `if command -v gzip >/dev/null 2>&1; then printf '${outGzPrefix}'; head -c ${maxOutBytes} "$_dw_o" | gzip -1 | base64 | tr -d '\\r\\n'; printf '\\n'; else printf '${outPrefix}'; head -c ${maxOutBytes} "$_dw_o" | base64 | tr -d '\\r\\n'; printf '\\n'; fi`,
           `printf '${errPrefix}'; head -c 16384 "$_dw_e" | base64 | tr -d '\\r\\n'; printf '\\n'`,
           `printf '${endPrefix}%s\\n' "$_dw_c"`,
-          `rm -f "$_dw_f" "$_dw_o" "$_dw_e"`
+          `rm -f "$_dw_f" "$_dw_f.b64" "$_dw_o" "$_dw_e"`
         ].join('\n')
         shell.child.stdin?.write(`${frame}\n`)
       })
@@ -261,6 +275,29 @@ export class OpenSshRunner implements SshRunner {
 
   dispose(): void {
     for (const [key, shell] of [...this.pool.entries()]) this.drop(key, shell)
+  }
+}
+
+/** Routes remote execution to Orca's connected environment (`orca-env`) or direct `ssh -F none` (`ssh`). */
+export class RemoteTransportRunner implements SshRunner {
+  private readonly ssh: SshRunner
+  private readonly orcaEnv: SshRunner
+
+  constructor(options: { ssh?: SshRunner; orcaEnv?: SshRunner; log?: (message: string) => void } = {}) {
+    this.ssh = options.ssh ?? new OpenSshRunner()
+    this.orcaEnv = options.orcaEnv ?? new OrcaEnvRunner({ log: options.log })
+  }
+
+  exec(target: SshTarget, shellScript: string, options?: SshExecOptions): Promise<SshExecResult> {
+    if (target.transport === 'orca-env') {
+      return this.orcaEnv.exec(target, shellScript, options)
+    }
+    return this.ssh.exec(target, shellScript, options)
+  }
+
+  dispose(): void {
+    this.ssh.dispose?.()
+    this.orcaEnv.dispose?.()
   }
 }
 
@@ -402,6 +439,7 @@ export class SshEngine implements SqlEngine {
   private readonly explicitEngine: string
   private readonly timeoutMs: number
   private readonly runner: SshRunner
+  private readonly ownsRunner: boolean
   private readonly log?: (message: string) => void
   private readonly runs = new Map<string, StoredRun>()
   private readonly owners = new Map<string, Set<string>>()
@@ -412,7 +450,8 @@ export class SshEngine implements SqlEngine {
     this.target = options.target
     this.explicitEngine = (options.engine ?? options.target.engine ?? '').trim()
     this.timeoutMs = options.timeoutMs ?? SSH_TIMEOUT_MS
-    this.runner = options.runner ?? new OpenSshRunner()
+    this.ownsRunner = options.runner === undefined
+    this.runner = options.runner ?? new RemoteTransportRunner({ log: options.log })
     this.log = options.log
   }
 
@@ -442,14 +481,15 @@ export class SshEngine implements SqlEngine {
     const res = await this.runShell(owner, engineProbeScript())
     const found = chooseEnginePath(res.out)
     if (!found) {
+      const label = this.target.environment ?? this.target.host
       throw new EngineError(
         'engine',
-        `未在 SSH 主机 ${this.target.host} 上找到 duckdb 可执行文件。`,
-        `请在该主机安装 DuckDB CLI，或在“引擎”/设置中填写其绝对路径。已查找：${whereItLooked()}。`
+        `未在远端服务器 ${label} 上找到 duckdb 可执行文件。`,
+        `请在该服务器安装 DuckDB CLI，或在“引擎”/设置中填写其绝对路径。已查找：${whereItLooked()}。`
       )
     }
     this.foundDuckdb = found
-    this.log?.(`SSH ${this.target.host}: using DuckDB at ${found}`)
+    this.log?.(`Remote ${this.target.environment ?? this.target.host}: using DuckDB at ${found}`)
     return found
   }
 
@@ -462,12 +502,13 @@ export class SshEngine implements SqlEngine {
       `cd ${remoteCdExpr(cwd)} || exit 1`,
       `f="/tmp/dw_ssh_${token}.sql"`,
       `trap 'rm -f "$f"' EXIT`,
-      `printf '%s' ${quoteForShell(b64)} | base64 -d > "$f"`,
+      `_b64="base64 -d"; base64 -d </dev/null >/dev/null 2>&1 || _b64="base64 -D"`,
+      `printf '%s' ${quoteForShell(b64)} | $_b64 > "$f"`,
       `${quoteForShell(duckdb)} -batch -f "$f"`
     ].join('\n')
     const res = await this.runShell(owner, shell)
     if (res.code !== 0) {
-      const msg = res.err.trim().split('\n').slice(-8).join('\n') || res.out.trim() || `SSH DuckDB exited with code ${res.code}.`
+      const msg = res.err.trim().split('\n').slice(-8).join('\n') || res.out.trim() || `Remote DuckDB exited with code ${res.code}.`
       throw new EngineError(/out of memory/i.test(msg) ? 'memory' : /permission denied|could not resolve|connection refused|timed out/i.test(msg) ? 'engine' : 'sql', msg)
     }
     return res.out
@@ -481,11 +522,12 @@ export class SshEngine implements SqlEngine {
     const shell = [
       `cd ${remoteCdExpr(cwd)} || exit 1`,
       `py=$(command -v python3 || command -v python || true)`,
-      `if [ -z "$py" ]; then echo "python3 is required on ${this.target.host} to query remote SQLite files" >&2; exit 127; fi`,
+      `if [ -z "$py" ]; then echo "python3 is required on ${this.target.environment ?? this.target.host} to query remote SQLite files" >&2; exit 127; fi`,
       `s="/tmp/dw_sq_${token}.py"`,
       `trap 'rm -f "$s"' EXIT`,
-      `printf '%s' ${quoteForShell(pyB64)} | base64 -d > "$s"`,
-      `printf '%s' ${quoteForShell(reqB64)} | base64 -d | "$py" "$s"`
+      `_b64="base64 -d"; base64 -d </dev/null >/dev/null 2>&1 || _b64="base64 -D"`,
+      `printf '%s' ${quoteForShell(pyB64)} | $_b64 > "$s"`,
+      `printf '%s' ${quoteForShell(reqB64)} | $_b64 | "$py" "$s"`
     ].join('\n')
     const res = await this.runShell(owner, shell)
     if (res.code !== 0) {
@@ -813,7 +855,7 @@ export class SshEngine implements SqlEngine {
     this.controllers.clear()
     this.runs.clear()
     this.owners.clear()
-    this.runner.dispose?.()
+    if (this.ownsRunner) this.runner.dispose?.()
     return Promise.resolve()
   }
 }

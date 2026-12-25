@@ -9,7 +9,7 @@ import { BlockingEngine } from './engine/blocking/pool'
 import { RemoteEngine } from './engine/remote/engine'
 import { StoredChoices } from './engine/remote/choices'
 import { StoredSshProfiles } from './engine/remote/ssh-discovery'
-import { SshEngine } from './engine/remote/ssh-engine'
+import { RemoteTransportRunner, SshEngine } from './engine/remote/ssh-engine'
 import { OrcaTerminals } from './engine/remote/terminals'
 import { SqliteEngine } from './engine/sqlite'
 import type { SqlEngine } from './engine/types'
@@ -82,6 +82,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const terminals = new OrcaTerminals(orca, { log: say })
   const choices = new StoredChoices(orca, say)
   const sshProfiles = new StoredSshProfiles(orca, say)
+  const remoteRunner = new RemoteTransportRunner({ log: say })
   let resolveReady!: () => void
   const ready = new Promise<void>((resolve) => {
     resolveReady = resolve
@@ -98,11 +99,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       const own = await choices.engineFor(hostId)
       const chosen = readSettings(settingsNow)
       const engine = own ?? target.engine ?? chosen.remoteCliPath.trim()
-      return new SshEngine({ target, engine, log: say })
+      return new SshEngine({ target, engine, runner: remoteRunner, log: say })
     },
     sshProfiles,
     remoteChoices: choices,
-    closeRemotes: () => terminals.closeAll()
+    closeRemotes: async () => {
+      await terminals.closeAll()
+      remoteRunner.dispose()
+    }
   })
   activateWith(orca, bench)
   // The engine is chosen from the settings before the first query or inspect runs, preventing a
