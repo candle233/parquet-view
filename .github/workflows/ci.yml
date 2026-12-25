@@ -23,16 +23,18 @@ jobs:
           node-version: '24'
 
       - name: Install Orca CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # The plugin's manifest check, editor load check and test runner all come from the
           # Orca CLI. Install the latest Linux package; on Linux its command is `orca-ide`
-          # (the bare `orca` name is the GNOME screen reader).
-          URL=$(curl -fsSL https://api.github.com/repos/stablyai/orca/releases/latest \
-            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const a=(j.assets||[]).find(x=>/^orca-ide_.*_amd64\\.deb$/.test(x.name));if(!a){console.error('no orca-ide amd64 .deb in latest release');process.exit(1)}console.log(a.browser_download_url)})")
-          echo "Installing $URL"
-          curl -fsSL "$URL" -o /tmp/orca-ide.deb
+          # (the bare `orca` name is the GNOME screen reader). Use the authenticated `gh` CLI
+          # instead of anonymous api.github.com calls, which are rate limited on shared runners.
+          mkdir -p /tmp/orca-cli
+          gh release download --repo stablyai/orca --pattern 'orca-ide_*_amd64.deb' --dir /tmp/orca-cli --clobber
+          ls -l /tmp/orca-cli
           sudo apt-get update -qq
-          sudo apt-get install -y /tmp/orca-ide.deb
+          sudo apt-get install -y /tmp/orca-cli/orca-ide_*_amd64.deb
           command -v orca-ide
 
       - name: Validate manifest and editor loading
