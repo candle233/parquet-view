@@ -392,6 +392,8 @@ declare module 'orca' {
     'workbench.saveSshProfile': { input: SaveSshProfileInput; output: { profile: SshProfile; workspaceId: string } }
     /** Deletes a saved SSH profile. */
     'workbench.deleteSshProfile': { input: DeleteSshProfileInput; output: { ok: true } }
+    /** Tells the worker this editor tab is closing, so its runs, engine processes and staged files can be freed. */
+    'workbench.close': { input: Record<string, never>; output: { ok: true } }
   }
   interface PluginPanelEvents {
     'workbench.runState': RunState

@@ -14,7 +14,20 @@ const folders: string[] = []
 
 afterEach(async () => {
   await Promise.all(engines.splice(0).map((engine) => engine.dispose()))
-  await Promise.all(folders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })))
+  // On Windows a just-killed child can hold its working directory for a moment; retry briefly.
+  await Promise.all(
+    folders.splice(0).map(async (folder) => {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        try {
+          await rm(folder, { recursive: true, force: true })
+          return
+        } catch (error) {
+          if (attempt === 19) throw error
+          await delay(50)
+        }
+      }
+    })
+  )
 })
 
 async function workspace(): Promise<string> {
@@ -118,11 +131,14 @@ test('a query cancelled while its process is still starting never runs', async (
 
 test('an owner that asks nothing for the idle time loses its process and its results', async () => {
   const cwd = await workspace()
-  const pool = engine({ idleMs: 500 })
+  // Long enough that spawning both children under parallel test load cannot race the idle timer.
+  const pool = engine({ idleMs: 1500 })
   await pool.run(spec(cwd, 'p1', 'r1', 'SELECT 1'))
   await pool.warm(cwd)
   assert.equal(pool.childCount, 2)
-  await delay(900)
+  // Poll until both idle timers have fired instead of racing a fixed sleep.
+  const deadline = Date.now() + 5000
+  while (pool.childCount > 0 && Date.now() < deadline) await delay(25)
   assert.equal(pool.childCount, 0)
   await assert.rejects(pool.page(pageOf('p1', 'r1')), codeIs('unknown-run'))
 })

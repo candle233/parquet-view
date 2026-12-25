@@ -69,6 +69,16 @@ const ident = (name: string): string => `"${name.replace(/"/g, '""')}"`
 /** A folder the other machine can use: absolute, with forward slashes. */
 const isRemotePath = (value: string): boolean => value.startsWith('/')
 
+/** An export path on the remote machine: absolute, with no traversal segments or control characters. */
+export function validateRemoteExportPath(value: string): string | null {
+  if (!isRemotePath(value)) return `Remote export path must be absolute on the remote host: ${value}`
+  if (/[\x00-\x1f\x7f]/.test(value)) return 'Remote export path must not contain control characters.'
+  if (value.split('/').some((segment) => segment === '..' || segment === '.')) {
+    return 'Remote export path must not contain "." or ".." segments.'
+  }
+  return null
+}
+
 export class RemoteEngine implements SqlEngine {
   readonly name = 'remote'
   private readonly options: RemoteEngineOptions
@@ -292,7 +302,8 @@ export class RemoteEngine implements SqlEngine {
   async exportRun(owner: string, runId: string, target: ExportTarget): Promise<{ bytes: number }> {
     const stored = this.runs.get(runId)
     if (!stored) throw new EngineError('unknown-run', 'This result is no longer available. Run the query again.')
-    if (!isRemotePath(target.path)) throw new EngineError('bad-request', `An export of a remote result is written on that machine, so its path must be absolute there: ${target.path}`)
+    const pathProblem = validateRemoteExportPath(target.path)
+    if (pathProblem !== null) throw new EngineError('bad-request', pathProblem)
     const options = target.format === 'csv' ? ', HEADER true' : ''
     await this.ask(
       owner,

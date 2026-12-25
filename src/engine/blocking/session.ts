@@ -112,6 +112,9 @@ export class DuckSession {
     this.conn = this.duck.connect()
     // The wasm build's default zone is not reliable across an ICU load; every run sets its own.
     this.query(`SET TimeZone = 'UTC'`)
+    // Make the advertised built-in limits explicit rather than relying on wasm defaults.
+    this.query(`SET memory_limit = '3GiB'`)
+    this.query('SET threads = 1')
     return { op: 'open', version: this.duck.getVersion() }
   }
 

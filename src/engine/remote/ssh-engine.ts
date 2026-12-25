@@ -24,10 +24,11 @@ import {
   type SqlEngine
 } from '../types'
 import { remoteListingCommand, parseRemoteListing } from './files'
+import { validateRemoteExportPath } from './engine'
 import { chooseEnginePath, engineProbeScript, whereItLooked } from './find-engine'
 import { OrcaEnvRunner } from './orca-env-runner'
 import { quoteForShell } from './shell'
-import type { SshTarget } from './ssh-discovery'
+import { validateSshTarget, type SshTarget } from './ssh-discovery'
 
 export interface SshExecResult {
   code: number
@@ -68,6 +69,8 @@ interface PersistentShell {
 
 /** Builds direct OpenSSH CLI args with `-F none` so OpenSSH never reads `~/.ssh/config`. */
 export function buildDirectSshArgs(target: SshTarget): string[] {
+  const problem = validateSshTarget(target)
+  if (problem !== null) throw new EngineError('bad-request', problem)
   const dest = target.user && !target.host.includes('@') ? `${target.user}@${target.host}` : target.host
   const identity = target.identityFile?.trim()
   return [
@@ -84,6 +87,12 @@ export function buildDirectSshArgs(target: SshTarget): string[] {
     'ClearAllForwardings=yes',
     '-o',
     'ServerAliveInterval=30',
+    // Explicitly neutralise config that could run local code, even if the host or key path were
+    // ever crafted: OpenSSH reads a destination starting with `-` as an option.
+    '-o',
+    'ProxyCommand=none',
+    '-o',
+    'PermitLocalCommand=no',
     '-T',
     ...(identity ? ['-i', identity, '-o', 'IdentitiesOnly=yes'] : []),
     ...(target.port ? ['-p', String(target.port)] : []),
@@ -322,6 +331,7 @@ const REMOTE_SQLITE_PY = [
   '  sys.stderr.write(f"SQLite file not found: {db_path}\\n"); sys.exit(2)',
   'uri = "file:" + db_path.replace("?", "%3f").replace("#", "%23") + "?mode=ro"',
   'conn = sqlite3.connect(uri, uri=True)',
+  'MAX_PRAGMA_ROWS = 5000',
   'def cell(v):',
   '  if v is None or isinstance(v, (bool, str)): return v',
   '  if isinstance(v, int): return str(v) if abs(v) > 9007199254740991 else v',
@@ -330,6 +340,9 @@ const REMOTE_SQLITE_PY = [
   '    h = bytes(v[:64]).hex().upper()',
   '    return ("0x" + h + ("" if len(v) <= 64 else "…")) + f" ({len(v)} bytes)"',
   '  return str(v)',
+  'def fetch_limited(cur, q, limit):',
+  '  rows = cur.fetchmany(limit + 1)',
+  '  return rows[:limit], len(rows) > limit',
   'try:',
   '  cur = conn.cursor()',
   '  if op == "inspect":',
@@ -338,7 +351,7 @@ const REMOTE_SQLITE_PY = [
   '    for o in objs[:200]:',
   '      t = o[0]; qt = \'"\' + t.replace(\'"\', \'""\') + \'"\'',
   '      try:',
-  '        for c in cur.execute(f"PRAGMA table_info({qt})").fetchall():',
+  '        for c in cur.execute(f"PRAGMA table_info({qt})").fetchmany(500):',
   '          schema_rows.append([t, c[1], c[2] or "ANY", "NO" if c[3] else "YES", "PK" if c[5] else None, cell(c[4])])',
   '      except Exception: pass',
   '    def pv(p):',
@@ -353,16 +366,19 @@ const REMOTE_SQLITE_PY = [
   '    first = cur.fetchone()',
   '    types = ["ANY" if first is None or first[i] is None else ("INTEGER" if isinstance(first[i], int) else ("REAL" if isinstance(first[i], float) else ("BLOB" if isinstance(first[i], (bytes,bytearray)) else "TEXT"))) for i in range(len(cols))]',
   '    if is_pragma:',
-  '      cnt = len(cur.execute(q).fetchall())',
+  '      cur.execute(q)',
+  '      rows, more = fetch_limited(cur, q, MAX_PRAGMA_ROWS)',
+  '      cnt = len(rows) + (MAX_PRAGMA_ROWS if more else 0)',
   '    else:',
   '      cnt = int(cur.execute(f"SELECT COUNT(*) FROM ({probe}) AS __dw_c").fetchone()[0])',
   '    print(json.dumps({"columns":cols,"types":types,"count":cnt}))',
   '  elif op == "page":',
   '    q = req["query"]; where = req.get("where",""); order = req.get("order",""); lim = int(req["limit"]); off = int(req["offset"]); is_pragma = req.get("isPragma", False)',
   '    if is_pragma:',
-  '      all_rows = cur.execute(q).fetchall()',
+  '      cur.execute(q)',
+  '      all_rows, more = fetch_limited(cur, q, MAX_PRAGMA_ROWS)',
   '      rows = [[off + i + 1] + [cell(v) for v in r] for i, r in enumerate(all_rows[off:off+lim])]',
-  '      print(json.dumps({"rows":rows,"count":len(all_rows)}))',
+  '      print(json.dumps({"rows":rows,"count":len(all_rows) + (MAX_PRAGMA_ROWS if more else 0)}))',
   '    else:',
   '      cnt = int(cur.execute(f"SELECT COUNT(*) FROM ({q}) AS __dw_src {where}").fetchone()[0]) if where else req["storedCount"]',
   '      raw = cur.execute(f"SELECT * FROM ({q}) AS __dw_src {where} {order} LIMIT {lim} OFFSET {off}").fetchall()',
@@ -448,6 +464,8 @@ export class SshEngine implements SqlEngine {
 
   constructor(options: SshEngineOptions) {
     this.target = options.target
+    const problem = validateSshTarget(options.target)
+    if (problem !== null) throw new EngineError('bad-request', problem)
     this.explicitEngine = (options.engine ?? options.target.engine ?? '').trim()
     this.timeoutMs = options.timeoutMs ?? SSH_TIMEOUT_MS
     this.ownsRunner = options.runner === undefined
@@ -522,7 +540,7 @@ export class SshEngine implements SqlEngine {
     const shell = [
       `cd ${remoteCdExpr(cwd)} || exit 1`,
       `py=$(command -v python3 || command -v python || true)`,
-      `if [ -z "$py" ]; then echo "python3 is required on ${this.target.environment ?? this.target.host} to query remote SQLite files" >&2; exit 127; fi`,
+      `if [ -z "$py" ]; then printf '%s\\n' 'python3 is required on this remote host to query SQLite files' >&2; exit 127; fi`,
       `s="/tmp/dw_sq_${token}.py"`,
       `trap 'rm -f "$s"' EXIT`,
       `_b64="base64 -d"; base64 -d </dev/null >/dev/null 2>&1 || _b64="base64 -D"`,
@@ -796,9 +814,8 @@ export class SshEngine implements SqlEngine {
   async exportRun(owner: string, runId: string, target: ExportTarget): Promise<{ bytes: number }> {
     const stored = this.runs.get(runId)
     if (!stored) throw new EngineError('unknown-run', 'This result is no longer available. Run the query again.')
-    if (!target.path.startsWith('/')) {
-      throw new EngineError('bad-request', `Remote export path must be absolute on ${this.target.host}: ${target.path}`)
-    }
+    const pathProblem = validateRemoteExportPath(target.path)
+    if (pathProblem !== null) throw new EngineError('bad-request', pathProblem)
     if (stored.kind === 'sqlite') {
       if (target.format === 'parquet') {
         throw new EngineError('bad-request', 'Remote SQLite export supports CSV and NDJSON only.')

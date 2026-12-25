@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Orca CLI
+        run: |
+          # The plugin's manifest check, editor load check and test runner all come from the
+          # Orca CLI. Install the latest Linux package; on Linux its command is `orca-ide`
+          # (the bare `orca` name is the GNOME screen reader).
+          URL=$(curl -fsSL https://api.github.com/repos/stablyai/orca/releases/latest \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const a=(j.assets||[]).find(x=>/^orca-ide_.*_amd64\\.deb$/.test(x.name));if(!a){console.error('no orca-ide amd64 .deb in latest release');process.exit(1)}console.log(a.browser_download_url)})")
+          echo "Installing $URL"
+          curl -fsSL "$URL" -o /tmp/orca-ide.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y /tmp/orca-ide.deb
+          command -v orca-ide
+
+      - name: Validate manifest and editor loading
+        run: |
+          orca-ide plugin validate .
+          orca-ide plugin check .
+
+      - name: Run plugin tests
+        run: orca-ide plugin test .

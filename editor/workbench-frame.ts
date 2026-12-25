@@ -99,6 +99,14 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
     }
   })
 
+  // Tell the worker this tab is gone when the frame unloads. A request signal can also abort on
+  // a timeout, so the worker cannot infer a close from that; this is the explicit signal.
+  const notifyClose = (): void => {
+    void orca.plugin.request('workbench.close', {}).catch(() => undefined)
+  }
+  window.addEventListener('pagehide', notifyClose)
+  window.addEventListener('beforeunload', notifyClose)
+
   // The automatic-limit switch is the person's choice, kept across documents and restarts.
   void orca.storage
     .get(AUTO_LIMIT_KEY)

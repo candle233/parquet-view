@@ -23,6 +23,7 @@ import { trimRowsToBudget } from './cli/engine'
 interface NodeSqliteStatement {
   all(...params: unknown[]): Record<string, unknown>[]
   get(...params: unknown[]): Record<string, unknown> | undefined
+  iterate?(...params: unknown[]): Iterable<Record<string, unknown>>
   columns?(): { name: string; type: string | null; column: string | null; table: string | null }[]
 }
 
@@ -54,6 +55,21 @@ async function loadSqlite(): Promise<DatabaseSyncCtor> {
 const quoteIdent = (name: string): string => `"${name.replace(/"/g, '""')}"`
 
 const BLOB_PREVIEW_BYTES = 64
+/** PRAGMA / EXPLAIN statements can return unbounded rows; cap them so one query cannot exhaust memory. */
+const MAX_PRAGMA_ROWS = 5000
+
+/** Reads at most `limit` rows from a statement without materialising the rest. */
+function limitedRows(stmt: NodeSqliteStatement, limit: number): Record<string, unknown>[] {
+  const rows: Record<string, unknown>[] = []
+  if (typeof stmt.iterate === 'function') {
+    for (const row of stmt.iterate()) {
+      if (rows.length >= limit) break
+      rows.push(row)
+    }
+    return rows
+  }
+  return stmt.all().slice(0, limit)
+}
 
 function sqliteCell(value: unknown): Cell {
   if (value === null || value === undefined) return null
@@ -284,7 +300,7 @@ export class SqliteEngine implements SqlEngine {
 
       let rawCount = 0
       if (isPragma) {
-        rawCount = db.prepare(plan.final).all().length
+        rawCount = limitedRows(db.prepare(plan.final), MAX_PRAGMA_ROWS).length
       } else {
         const countRow = db.prepare(`SELECT COUNT(*) AS n FROM (${probeSql}) AS "__dw_cnt"`).get()
         rawCount = Number(countRow?.n ?? 0)
@@ -325,7 +341,7 @@ export class SqliteEngine implements SqlEngine {
     try {
       const isPragma = /^(PRAGMA|EXPLAIN)\b/i.test(stored.query.trim())
       if (isPragma) {
-        const all = db.prepare(stored.query).all()
+        const all = limitedRows(db.prepare(stored.query), MAX_PRAGMA_ROWS)
         const slice = all.slice(query.offset, query.offset + query.limit)
         const mapped = slice.map((row, at) => [query.offset + at + 1, ...stored.columns.map((c) => sqliteCell(row[c]))])
         const trimmed = trimRowsToBudget(mapped, query.budgetBytes)
@@ -335,7 +351,7 @@ export class SqliteEngine implements SqlEngine {
           rows: trimmed.rows,
           rowCount: all.length,
           returned: trimmed.rows.length,
-          shortened: trimmed.cut
+          shortened: trimmed.cut || all.length === MAX_PRAGMA_ROWS
         }
       }
 
@@ -446,7 +462,7 @@ export class SqliteEngine implements SqlEngine {
       let offset = 0
       const isPragma = /^(PRAGMA|EXPLAIN)\b/i.test(stored.query.trim())
       if (isPragma) {
-        const all = db.prepare(stored.query).all()
+        const all = limitedRows(db.prepare(stored.query), MAX_PRAGMA_ROWS)
         for (const row of all) {
           if (target.format === 'csv') {
             await handle.writeFile(`${stored.columns.map((c) => csvEscape(sqliteCell(row[c]))).join(',')}\n`, 'utf8')

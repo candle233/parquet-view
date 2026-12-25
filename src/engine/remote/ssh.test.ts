@@ -94,6 +94,42 @@ test('buildDirectSshArgs always bypasses ~/.ssh/config via -F none and supports 
   assert.equal(inlineUser.includes('alice@alice@192.0.2.10'), false)
 })
 
+test('rejects unsafe SSH targets before they can reach OpenSSH arguments', () => {
+  for (const host of ['-oProxyCommand=cmd /c calc', '-F', '.bad', 'bad host', 'host\nnext']) {
+    let threw = false
+    try {
+      buildDirectSshArgs({ host, path: '/data' })
+    } catch {
+      threw = true
+    }
+    assert.equal(threw, true, `${host} was accepted`)
+  }
+  assert.throws(() => buildDirectSshArgs({ host: '192.0.2.10', user: 'bad user', path: '/data' }))
+  assert.throws(() => buildDirectSshArgs({ host: '192.0.2.10', identityFile: '-oProxyCommand=x', path: '/data' }))
+  assert.throws(() => new SshEngine({ target: { host: '-oProxyCommand=x', path: '/data' }, runner: { exec: async () => ({ code: 0, out: '', err: '' }) } }))
+
+  const args = buildDirectSshArgs({ host: '192.0.2.10', user: 'alice', path: '/data' })
+  assert.ok(args.includes('ProxyCommand=none'))
+  assert.ok(args.includes('PermitLocalCommand=no'))
+
+  // A crafted virtual workspace id with an option-like host is refused when decoded.
+  const crafted = `${'ssh-direct://'}${Buffer.from(JSON.stringify({ host: '-oProxyCommand=x', path: '/data' }), 'utf8').toString('base64url')}`
+  assert.equal(decodeSshWorkspaceId(crafted), null)
+})
+
+test('saving an SSH profile refuses option-like host, user and key paths', async () => {
+  const bench = new Workbench({ engine: new BlockingEngine({ childPath: 'unused' }) })
+  const worker = await mountWorker({ default: (orca: OrcaWorkerApi) => bench.register(orca) }, { host: mockHost() })
+  for (const input of [
+    { host: '-oProxyCommand=cmd /c calc', path: '/data' },
+    { host: '192.0.2.10', user: 'bad user', path: '/data' },
+    { host: '192.0.2.10', identityFile: '-oProxyCommand=x', path: '/data' }
+  ]) {
+    await assert.rejects(worker.request('workbench.saveSshProfile', input, { panel: 'ed1' }))
+  }
+  await worker.deactivate()
+})
+
 test('discovers connected Unix Orca remote environments without reading ~/.ssh/config and merges saved direct profiles', async () => {
   const mockOrcaCli = async (args: string[]): Promise<string | null> => {
     if (args[0] === 'host') {

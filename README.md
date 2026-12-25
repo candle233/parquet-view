@@ -64,11 +64,16 @@ types it into an Orca terminal on that machine, the DuckDB CLI that machine alre
 only the page you asked for comes back. Nothing is installed or downloaded, and nothing is copied
 from that machine unless you export.
 
-**This does not reach such a workspace yet.** The engine is built and has been run end to end on a
-real SSH host (see the limits below), but Orca's plugin API does not let a plugin name a remote
-workspace, so a query document opened there cannot get at it. What follows is what the engine does
-once that hole is filled.
+You can reach a remote machine two ways: **Orca's already-connected remote environment** (an Orca
+host or paired runtime) or a **direct SSH host** you add from the sidebar's Remote servers dialog.
+Both routes execute DuckDB where the data is; nothing is downloaded or installed there.
 
+- **Direct SSH** runs `ssh -F none` (never `~/.ssh/config`), with an optional private key, and keeps
+  one persistent shell per target. The host, user and key path are validated before they reach
+  OpenSSH arguments; a destination starting with `-` is refused. `ProxyCommand` and local commands
+  are explicitly disabled.
+- **Orca environments** reuse Orca's own `--environment` terminal (`orca terminal create/send/read`),
+  so no local SSH key or password is needed.
 - Set **DuckDB CLI on the remote machine** only if the plugin should use something other than what
   it finds. Left empty (the default) it looks for `duckdb` on that machine: on the terminal's `PATH`
   first, then `~/.duckdb/cli/latest`, `~/.local/bin`, `~/bin`, `/usr/local/bin`, `/usr/bin`,
@@ -81,21 +86,15 @@ once that hole is filled.
   own falls back to the setting, and an empty box means "look for it there". The local machine is
   unaffected either way: its engine is the built-in one or its own set CLI path.
 - Browsing, paging, sorting, search, the schema view and the file tree all work as they do locally:
-  the listing is a `find` on that machine, and a page is the query re-run with LIMIT/OFFSET there.
+  the listing runs on that machine, and a page is the query re-run with LIMIT/OFFSET there.
+- **Remote SQLite** is read-only through the remote machine's Python 3 stdlib `sqlite3`, with no
+  extra packages.
 - **Export writes on that machine**, because this one cannot open a file there. The editor says
   where the file went; the export folder setting is used as a path there.
-- Opening a data file as itself (a `.parquet` opened on its own) is local-only: it finds the file in
-  the workspace by its bytes, which means walking a folder this machine cannot see.
-- **Why neither kind of remote workspace can be picked yet** — two measured gaps in Orca's plugin API,
-  not limits of this plugin's engine. `workspace.list` asks only the runtime the plugin is attached
-  to (its handler takes no environment), so a remote workspace is never reported and there is no id
-  to ask about; and `terminal.create` takes only a `workspaceId`, with no way to name an environment
-  or host, so a plugin cannot open a terminal there even when it knows the id. The CLI can do the
-  latter — `orca terminal create --environment <id or name> --worktree path:/home/…` answers a Linux
-  terminal — and this plugin's own engine has been run end to end through such a terminal, on a real
-  SSH host and on a paired server, so only the plugin's *reach* is missing.
-  `project setup-existing-folder --host runtime:<env>` does not bridge it: the row goes into that
-  runtime's database, which the local list never reads.
+- Opening a data file as itself on a remote host: the frame stages its bytes (up to 64 MiB) into a
+  private local scratch workspace so it can still be previewed, without modifying the remote file.
+- Saved SSH profiles are stored in the plugin's own storage. They contain host, user, port, remote
+  directory and an optional local key path; no password or key material is stored.
 
 ## Settings
 
@@ -115,7 +114,7 @@ once that hole is filled.
 
 | Path | What it is |
 | --- | --- |
-| `orca-plugin.json` | The manifest: two query editors, two data file editors, a new-file entry, SQL syntax, settings |
+| `orca-plugin.json` | The manifest: two query editors, four data file editors, a new-file entry, SQL syntax, settings |
 | `src/worker.ts` | The plugin's worker; chooses the engine the settings name |
 | `src/service.ts` | Runs, pages, cancels, releases, inspects, exports; posts each run's end to its editor |
 | `src/engine/` | The `SqlEngine` interface, the built-in engine, the CLI engine, file listing and fingerprinting |
@@ -140,9 +139,13 @@ orca plugin check .           # what each editor loads, without running it
 orca plugin dev watch .       # load into Orca and follow its logs and reloads
 ```
 
+On Linux the CLI command is `orca-ide` (the bare `orca` name is the GNOME screen reader).
+GitHub Actions runs `plugin validate`, `plugin check` and `plugin test` on every push and pull
+request (`.github/workflows/ci.yml`).
+
 The npm packages are not in this folder: a plugin has a size and file-count quota, and
 `node_modules` would count. `DATA_WORKBENCH_DEPS` names the folder that holds them; by default it is
-`../_deps` beside this folder.
+`../parquet_view_work/deps` beside this folder (the build and typecheck scripts both use that path).
 
 ## Approval
 
@@ -157,28 +160,31 @@ approval first, and lists exactly what it may do:
 - store data in the plugin's own storage folder;
 - read and change the plugin's own settings.
 
-It has no network access, does not read files outside the workspaces Orca has open (and folders you
-name in SQL), and never sends anything anywhere. In a workspace on another machine it uses that
-machine's DuckDB through an Orca terminal, and nothing leaves that machine unless you export.
+It has no network access of its own, does not read files outside the workspaces Orca has open (and
+folders you name in SQL), and never sends anything anywhere. Remote queries do connect to the host
+you chose: through Orca's terminal for an Orca environment, or through the local `ssh` client for a
+direct SSH host. Nothing leaves that remote machine unless you export.
 
 ## Limits
 
-- A workspace on another machine needs `duckdb` there, and the plugin's terminal access: it opens a
-  terminal in that workspace to run the query. **Neither kind of remote workspace can be picked yet**,
-  for the same two API reasons below — but the engine itself is now proven on a real SSH host
-  (DuckDB 2.0.1 on a remote Linux host: a query, a 100-row page of a 281 KB CSV, a sort, the
-  workspace's 10 files, and an export written there), driven through a terminal the CLI opened. What
-  is missing is only the plugin's reach. Opening a data file as itself stays local.
+- A remote machine needs `duckdb` there (and `python3` for remote SQLite); the plugin finds both on
+  that machine. Direct SSH needs a reachable host and key or agent authentication; an Orca
+  environment needs that environment to be connected in Orca.
 - Data files are found by their suffixes (`.parquet`, `.parq`, `.pq`, `.csv`, `.tsv`, `.ndjson`,
   `.jsonl`, `.avro`), skipping `.git`, `node_modules` and build output. A very large tree stops at a
   cap, and the list says so.
 - One page travels as at most 900 KiB of JSON; a page that would be larger is cut short and offers
   **More rows**.
 - Opening a data file as itself loads its bytes to find where it lives, so files above 64 MiB open as
-  a hint to use a `.duck.sql` query instead.
+  a hint to use a `.duck.sql` query instead. A file outside every local workspace (for example on a
+  remote host) is staged into a private read-only scratch workspace instead of being modified.
+- Directly-opened staged uploads are capped at 64 MiB per file, 1024 chunks, 4 open uploads and
+  256 MiB per editor tab.
 - A data file is recognised by its size and the hash of its first and last 64 KiB. A file with the
   same size and the same ends is impossible to tell apart from it, so the choice between such files
   is offered rather than guessed.
+- The built-in engine explicitly sets a 3 GiB memory limit and one thread; the DuckDB CLI uses the
+  machine's resources and any extensions it can load.
 
 ## Licence
 

@@ -689,6 +689,52 @@ test('locate disambiguates identical files across worktrees via displayName/bran
   await bench.dispose()
 })
 
+test('workbench.close frees an editor session explicitly', async () => {
+  const { engine, worker } = await start()
+  const { runId } = await worker.request('workbench.run', runInput('SELECT 1'), { panel: EDITOR })
+  engine.finish(runId)
+  await settle()
+  assert.deepEqual(await worker.request('workbench.close', {}, { panel: EDITOR }), { ok: true })
+  assert.deepEqual(engine.closes, [EDITOR])
+  assert.equal(why(await worker.request('workbench.page', { runId, page: 1, pageSize: 100 }, { panel: EDITOR })), 'This result is no longer available. Run the query again.')
+})
+
+test('an editor that stops asking for the idle time is freed automatically', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'data-workbench-service-'))
+  roots.push(root)
+  const engine = new FakeEngine()
+  const host = mockHost({ results: { 'workspace.list': { workspaces: [{ id: 'w1', kind: 'folder', name: 'demo', path: root, branch: null, hostId: null }], truncated: false } } })
+  const bench = new Workbench({ engine, ownerIdleMs: 60, callerKey: (caller) => caller.contributionId })
+  const worker = await mountWorker({ default: (orca: OrcaWorkerApi) => bench.register(orca) }, { host })
+  const { runId } = await worker.request('workbench.run', { client: 'c1', workspaceId: 'w1', sql: 'SELECT 1' }, { panel: EDITOR })
+  engine.finish(runId)
+  await settle()
+  const deadline = Date.now() + 2000
+  while (engine.closes.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(engine.closes, [EDITOR])
+  await bench.dispose()
+})
+
+test('stageBytes rejects an unbounded chunk count and too many open uploads', async () => {
+  const scratch = await mkdtemp(path.join(tmpdir(), 'data-workbench-stage-'))
+  roots.push(scratch)
+  const host = mockHost({ results: { 'workspace.list': { workspaces: [], truncated: false } } })
+  const bench = new Workbench({ engine: new FakeEngine('wasm'), scratchDir: scratch, callerKey: (caller) => caller.contributionId })
+  const worker = await mountWorker({ default: (orca: OrcaWorkerApi) => bench.register(orca) }, { host })
+  const part = Buffer.from('a,b\n1,2\n', 'utf8').toString('base64')
+
+  await assert.rejects(
+    worker.request('workbench.stageBytes', { token: 'tok', extension: '.csv', chunkIndex: 0, totalChunks: 5000, base64: part }, { panel: EDITOR })
+  )
+  for (let at = 0; at < 4; at++) {
+    await worker.request('workbench.stageBytes', { token: `open${at}`, extension: '.csv', chunkIndex: 0, totalChunks: 2, base64: part }, { panel: EDITOR })
+  }
+  await assert.rejects(
+    worker.request('workbench.stageBytes', { token: 'fifth', extension: '.csv', chunkIndex: 0, totalChunks: 2, base64: part }, { panel: EDITOR })
+  )
+  await bench.dispose()
+})
+
 test('stageBytes creates a read-only scratch workspace for files outside local workspaces and cleans up on dispose', async () => {
   const scratch = await mkdtemp(path.join(tmpdir(), 'data-workbench-stage-'))
   roots.push(scratch)

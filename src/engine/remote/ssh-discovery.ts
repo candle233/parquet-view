@@ -31,6 +31,61 @@ function normalizeTransport(raw: unknown): RemoteTransport | undefined {
   return raw === 'orca-env' || raw === 'ssh' ? raw : undefined
 }
 
+/** Host names, IPs and IPv6 literals only. A leading `-` would be read by OpenSSH as an option. */
+const SSH_HOST_RE = /^(?![.-])[A-Za-z0-9._:\[\]-]{1,255}$/
+const SSH_USER_RE = /^[A-Za-z0-9._-]{1,128}$/
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+
+/** Splits an inline `user@host` destination; a bare host yields `{ user: undefined, host }`. */
+export function splitSshDestination(host: string): { user?: string; host: string } {
+  const at = host.lastIndexOf('@')
+  if (at <= 0 || at === host.length - 1) return { host }
+  return { user: host.slice(0, at), host: host.slice(at + 1) }
+}
+
+/** Returns an error message when `host` is not a safe SSH destination, or null when it is. */
+export function validateSshHost(host: unknown): string | null {
+  if (typeof host !== 'string' || host.trim() === '') return 'Enter a server host or IP (e.g. 192.0.2.10).'
+  const trimmed = host.trim()
+  const { user, host: hostOnly } = splitSshDestination(trimmed)
+  if (user !== undefined && !SSH_USER_RE.test(user)) {
+    return 'That user name is not valid. Use letters, digits, dots, dashes and underscores only.'
+  }
+  if (!SSH_HOST_RE.test(hostOnly)) {
+    return 'That host name is not valid. Use a hostname, IPv4 address, or [IPv6] literal without spaces or a leading dash.'
+  }
+  return null
+}
+
+/** Returns an error message when `user` is not a safe SSH user name, or null when it is. */
+export function validateSshUser(user: unknown): string | null {
+  if (user === undefined || user === null || user === '') return null
+  if (typeof user !== 'string' || !SSH_USER_RE.test(user.trim())) {
+    return 'That user name is not valid. Use letters, digits, dots, dashes and underscores only.'
+  }
+  return null
+}
+
+/** Returns an error message when `identityFile` is not a safe local key path, or null when it is. */
+export function validateSshIdentityFile(identityFile: unknown): string | null {
+  if (identityFile === undefined || identityFile === null || identityFile === '') return null
+  if (typeof identityFile !== 'string') return 'The private key path must be text.'
+  const trimmed = identityFile.trim()
+  if (trimmed === '' || CONTROL_CHARS_RE.test(trimmed) || trimmed.length > 4096) {
+    return 'That private key path is not valid.'
+  }
+  if (trimmed.startsWith('-')) return 'The private key path must not start with a dash.'
+  if (!(trimmed.startsWith('/') || trimmed.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(trimmed))) {
+    return 'Enter an absolute path for the private key (for example ~/.ssh/id_ed25519).'
+  }
+  return null
+}
+
+/** Validates every field that reaches OpenSSH; returns the first problem, or null when all are safe. */
+export function validateSshTarget(target: Pick<SshTarget, 'host' | 'user' | 'identityFile'>): string | null {
+  return validateSshHost(target.host) ?? validateSshUser(target.user) ?? validateSshIdentityFile(target.identityFile)
+}
+
 /** Encodes a remote target into a virtual workspaceId that every workbench handler accepts. */
 export function encodeSshWorkspaceId(target: SshTarget): string {
   const transport = normalizeTransport(target.transport)
@@ -57,6 +112,7 @@ export function decodeSshWorkspaceId(workspaceId: string): SshTarget | null {
     const raw = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<SshTarget>
     if (typeof raw.host !== 'string' || raw.host.trim() === '') return null
     if (typeof raw.path !== 'string' || raw.path.trim() === '') return null
+    if (validateSshTarget({ host: raw.host, user: raw.user, identityFile: raw.identityFile }) !== null) return null
     const transport = normalizeTransport(raw.transport)
     const environment =
       typeof raw.environment === 'string' && raw.environment.trim() !== ''
@@ -258,6 +314,7 @@ export class StoredSshProfiles implements SshProfileStore {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue
         const rec = item as Record<string, unknown>
         if (typeof rec.id !== 'string' || typeof rec.host !== 'string' || typeof rec.path !== 'string') continue
+        if (validateSshTarget({ host: rec.host, user: typeof rec.user === 'string' ? rec.user : undefined, identityFile: typeof rec.identityFile === 'string' ? rec.identityFile : undefined }) !== null) continue
         const transport = normalizeTransport(rec.transport)
         out.push({
           id: rec.id,
@@ -280,6 +337,8 @@ export class StoredSshProfiles implements SshProfileStore {
   }
 
   async save(input: SaveSshProfileInput): Promise<SshProfile> {
+    const problem = validateSshTarget(input)
+    if (problem !== null) throw Object.assign(new Error(problem), { code: 'invalid_params' })
     const host = input.host.trim()
     const remotePath = normalizeRemotePath(input.path)
     const id = input.id?.trim() || `ssh-${randomBytes(4).toString('hex')}`

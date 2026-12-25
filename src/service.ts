@@ -16,6 +16,7 @@ import {
   encodeSshWorkspaceId,
   listAllSshSources,
   sshHostIdOf,
+  validateSshTarget,
   type CliJsonRunner,
   type SshProfileStore,
   type SshTarget
@@ -97,6 +98,8 @@ export interface WorkbenchDeps {
   closeRemotes?: () => Promise<void>
   /** Per-machine choices, so each server can have a DuckDB path of its own. */
   remoteChoices?: RemoteChoices
+  /** How long an editor tab may go without asking anything before its runs and staged files are freed. */
+  ownerIdleMs?: number
 }
 
 /** A thrown error whose `code` reaches the panel with it. */
@@ -130,8 +133,16 @@ const ROOT_TTL_MS = 5_000
 const MAX_SAVE_AS_BYTES = 16 * 1024 * 1024
 /** Hard ceiling on staged read-only bytes per directly-opened data file (matches MAX_DIRECT_BYTES). */
 const MAX_STAGE_BYTES = 64 * 1024 * 1024
+/** A 64 MiB file in 512 KiB chunks is 128 chunks; allow plenty of headroom without an unbounded count. */
+const MAX_STAGE_CHUNKS = 1024
+/** Uploads one editor tab may keep open at once; abandoned tokens are dropped beyond this. */
+const MAX_STAGE_UPLOADS_PER_OWNER = 4
+/** Total staged bytes one editor tab may hold (completed workspaces and in-flight uploads). */
+const MAX_STAGED_BYTES_PER_OWNER = 256 * 1024 * 1024
 /** Base64 makes a chunk a third larger, so this keeps one answer well inside 1 MiB. */
 const EXPORT_CHUNK_BYTES = 512 * 1024
+/** An editor that stops asking for this long has likely closed without telling us; free its resources. */
+const DEFAULT_OWNER_IDLE_MS = 30 * 60 * 1000
 
 /** Picks a safe data extension from an explicit hint or the leading magic bytes of the opened file. */
 function stagedExtensionFor(hint: string | undefined, firstChunk: Buffer): string {
@@ -238,9 +249,11 @@ export class Workbench {
   /** The run each editor asked for last; an older one still preparing is dropped. */
   private readonly latest = new Map<string, string>()
   private readonly roots = new Map<string, { root: string; at: number }>()
-  private readonly lifelines = new Map<string, Set<AbortSignal>>()
+  /** Idle timers per editor tab; a tab that stops asking is cleaned up after `ownerIdleMs`. */
+  private readonly ownerTimers = new Map<string, NodeJS.Timeout>()
+  private readonly ownerIdleMs: number
   /** Private read-only staged workspaces created for directly-opened files outside local workspaces. */
-  private readonly staged = new Map<string, { owner: string; dir: string; fileName: string }>()
+  private readonly staged = new Map<string, { owner: string; dir: string; fileName: string; bytes: number }>()
   private readonly stagingUploads = new Map<string, { owner: string; dir: string; fileName: string; fullPath: string; bytes: number; nextChunk: number }>()
 
   constructor(deps: WorkbenchDeps) {
@@ -258,6 +271,7 @@ export class Workbench {
     this.runOrcaCli = deps.runOrcaCli
     this.remoteChoices = deps.remoteChoices
     this.closeRemotes = deps.closeRemotes
+    this.ownerIdleMs = deps.ownerIdleMs ?? DEFAULT_OWNER_IDLE_MS
   }
 
   register(orca: OrcaWorkerApi): void {
@@ -279,6 +293,7 @@ export class Workbench {
     orca.panels.handle('workbench.sshSources', () => this.sshSources())
     orca.panels.handle('workbench.saveSshProfile', (input: SaveSshProfileInput) => this.saveSshProfile(input))
     orca.panels.handle('workbench.deleteSshProfile', (input: DeleteSshProfileInput) => this.deleteSshProfile(input))
+    orca.panels.handle('workbench.close', (_input, ctx) => this.closeOwner(this.callerKey(ctx.panel)))
   }
 
   /** Swaps in the engine the settings chose; results from the old one go with it. */
@@ -291,7 +306,11 @@ export class Workbench {
 
   /** The editor closed: stop its query, drop its results, free its engine process. */
   async closed(owner: string): Promise<void> {
-    this.lifelines.delete(owner)
+    const timer = this.ownerTimers.get(owner)
+    if (timer) {
+      clearTimeout(timer)
+      this.ownerTimers.delete(owner)
+    }
     this.latest.delete(owner)
     for (const [id, run] of this.runs) if (run.owner === owner) this.runs.delete(id)
     await this.engine.close(owner)
@@ -302,10 +321,17 @@ export class Workbench {
     await this.cleanupStagedForOwner(owner)
   }
 
+  /** An explicit close request from the editor frame; answers after cleanup starts. */
+  private async closeOwner(owner: string): Promise<{ ok: true }> {
+    void this.closed(owner)
+    return { ok: true }
+  }
+
   /** The worker is stopping: every engine process goes with it, and every terminal it opened. */
   async dispose(): Promise<void> {
     this.runs.clear()
-    this.lifelines.clear()
+    for (const timer of this.ownerTimers.values()) clearTimeout(timer)
+    this.ownerTimers.clear()
     for (const engine of this.remotes.values()) await engine.dispose().catch(() => undefined)
     this.remotes.clear()
     await this.sqliteEngine.dispose().catch(() => undefined)
@@ -339,22 +365,20 @@ export class Workbench {
   }
 
   /**
-   * Learns from the editor's request signals when it is gone. Every handler here answers well
-   * inside the request deadline, so an abort means the editor closed, not that a request ran out
-   * of time. A finished request's signal never fires, so only the recent ones are kept.
+   * Notes that an editor tab is still in use. Orca's request signal aborts on a request timeout
+   * as well as on a panel close, so it cannot be used to decide the editor is gone: a slow run
+   * must survive its start request timing out. A tab that stops asking for `ownerIdleMs` is
+   * freed instead, and the frame can also send `workbench.close` on unload.
    */
-  private watch(owner: string, signal: AbortSignal | undefined): void {
-    if (!signal) return
-    if (signal.aborted) {
+  private touchOwner(owner: string): void {
+    const existing = this.ownerTimers.get(owner)
+    if (existing) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      this.ownerTimers.delete(owner)
       void this.closed(owner)
-      return
-    }
-    let known = this.lifelines.get(owner)
-    if (!known) this.lifelines.set(owner, (known = new Set()))
-    else if (known.has(signal)) return
-    if (known.size >= 32) known.clear()
-    known.add(signal)
-    signal.addEventListener('abort', () => void this.closed(owner), { once: true })
+    }, this.ownerIdleMs)
+    timer.unref?.()
+    this.ownerTimers.set(owner, timer)
   }
 
   /** The folder of a workspace Orca lists, or a direct SSH target, or why it cannot be used from here. */
@@ -365,6 +389,8 @@ export class Workbench {
   }> {
     const sshTarget = decodeSshWorkspaceId(workspaceId)
     if (sshTarget !== null) {
+      const problem = validateSshTarget(sshTarget)
+      if (problem !== null) throw refusal('invalid_params', problem)
       return {
         root: sshTarget.path,
         remote: { hostId: sshHostIdOf(sshTarget), folder: sshTarget.path, sshTarget }
@@ -473,6 +499,7 @@ export class Workbench {
   }
 
   private async files(input: FilesInput, ctx: PanelRequestContext): Promise<FilesOutput> {
+    this.touchOwner(this.callerKey(ctx.panel))
     const nothing = { files: [], truncated: false, scanned: { dirs: 0, files: 0 } }
     if (!input || typeof input.workspaceId !== 'string') {
       // An editor frame is given no workspace of its own; the person picks one from what Orca lists.
@@ -575,7 +602,7 @@ export class Workbench {
   }
   private async start(input: RunInput, ctx: PanelRequestContext): Promise<RunStarted> {
     const owner = this.callerKey(ctx.panel)
-    this.watch(owner, ctx.signal)
+    this.touchOwner(owner)
     if (!input || typeof input.sql !== 'string') throw refusal('invalid_params', 'workbench.run needs the SQL text to run.')
     const run: Run = { id: this.newId(), owner, client: typeof input.client === 'string' ? input.client : '', state: 'running', launched: false, notified: false }
     this.runs.set(run.id, run)
@@ -671,6 +698,7 @@ export class Workbench {
   }
 
   private async cancel(input: CancelInput, ctx: PanelRequestContext): Promise<{ cancelled: boolean }> {
+    this.touchOwner(this.callerKey(ctx.panel))
     const run = this.runs.get(input?.runId)
     if (!run || run.owner !== this.callerKey(ctx.panel) || run.state !== 'running') return { cancelled: false }
     await this.halt(run)
@@ -679,7 +707,7 @@ export class Workbench {
 
   private async page(input: PageInput, ctx: PanelRequestContext): Promise<PageOutput> {
     const owner = this.callerKey(ctx.panel)
-    this.watch(owner, ctx.signal)
+    this.touchOwner(owner)
     const run = this.runs.get(input?.runId)
     if (run && run.owner !== owner) return noPage(NOT_YOURS)
     if (!run) return noPage(GONE)
@@ -728,6 +756,7 @@ export class Workbench {
   }
 
   private async release(input: ReleaseInput, ctx: PanelRequestContext): Promise<{ ok: true }> {
+    this.touchOwner(this.callerKey(ctx.panel))
     const run = this.runs.get(input?.runId)
     if (run && run.owner === this.callerKey(ctx.panel)) {
       this.runs.delete(run.id)
@@ -739,6 +768,7 @@ export class Workbench {
   /** The columns of a finished result, for its schema view. */
   private async describe(input: DescribeInput, ctx: PanelRequestContext): Promise<DescribeOutput> {
     const owner = this.callerKey(ctx.panel)
+    this.touchOwner(owner)
     const run = this.runs.get(input?.runId)
     if (run && run.owner !== owner) return { columns: [], unavailable: 'This result belongs to another editor tab.' }
     if (!run) return { columns: [], unavailable: 'This result is no longer available. Run the query again.' }
@@ -759,6 +789,7 @@ export class Workbench {
   private async summarize(input: SummarizeInput, ctx: PanelRequestContext): Promise<SummarizeOutput> {
     const empty = { title: 'Summary Statistics', columns: [], rows: [] }
     const owner = this.callerKey(ctx.panel)
+    this.touchOwner(owner)
     const run = this.runs.get(input?.runId)
     if (run && run.owner !== owner) return { table: empty, unavailable: 'This result belongs to another editor tab.' }
     if (!run) return { table: empty, unavailable: 'This result is no longer available. Run the query again.' }
@@ -939,31 +970,36 @@ export class Workbench {
    */
   private async stageBytes(input: StageBytesInput, ctx: PanelRequestContext): Promise<StageBytesOutput> {
     const owner = this.callerKey(ctx.panel)
-    this.watch(owner, ctx.signal)
+    this.touchOwner(owner)
     const safeToken = typeof input?.token === 'string' ? input.token.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) : ''
     if (safeToken === '') throw refusal('invalid_params', 'workbench.stageBytes needs a valid token.')
     if (
       !Number.isInteger(input.chunkIndex) ||
       !Number.isInteger(input.totalChunks) ||
       input.totalChunks < 1 ||
+      input.totalChunks > MAX_STAGE_CHUNKS ||
       input.chunkIndex < 0 ||
       input.chunkIndex >= input.totalChunks ||
       typeof input.base64 !== 'string'
     ) {
-      throw refusal('invalid_params', 'Invalid chunk metadata for workbench.stageBytes.')
+      throw refusal('invalid_params', `Invalid chunk metadata for workbench.stageBytes (1 to ${MAX_STAGE_CHUNKS} chunks).`)
     }
     const chunk = Buffer.from(input.base64, 'base64')
     const safeOwner = owner.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'tab'
     const uploadKey = `${safeOwner}:${safeToken}`
+    const ownerBytes = this.stagedBytesForOwner(owner)
+    const uploadCount = [...this.stagingUploads.values()].filter((entry) => entry.owner === owner).length
 
     let upload = this.stagingUploads.get(uploadKey)
     if (input.chunkIndex === 0) {
       if (upload) {
         this.stagingUploads.delete(uploadKey)
         await rm(upload.dir, { recursive: true, force: true }).catch(() => undefined)
+      } else if (uploadCount >= MAX_STAGE_UPLOADS_PER_OWNER) {
+        throw refusal('invalid_params', 'Too many unfinished staged uploads for this editor tab; wait for the open one to finish.')
       }
-      if (chunk.length > MAX_STAGE_BYTES) {
-        throw refusal('invalid_params', `Staged file exceeds the ${MAX_STAGE_BYTES} byte limit.`)
+      if (chunk.length > MAX_STAGE_BYTES || ownerBytes + chunk.length > MAX_STAGED_BYTES_PER_OWNER) {
+        throw refusal('invalid_params', `Staged files for this editor tab exceed the ${MAX_STAGED_BYTES_PER_OWNER} byte limit.`)
       }
       const ext = stagedExtensionFor(input.extension, chunk)
       const dir = path.join(this.scratchDir, 'staged', safeOwner, safeToken)
@@ -977,10 +1013,10 @@ export class Workbench {
       if (!upload || upload.owner !== owner || upload.nextChunk !== input.chunkIndex) {
         throw refusal('invalid_params', 'Unexpected chunk index for workbench.stageBytes.')
       }
-      if (upload.bytes + chunk.length > MAX_STAGE_BYTES) {
+      if (upload.bytes + chunk.length > MAX_STAGE_BYTES || ownerBytes + chunk.length > MAX_STAGED_BYTES_PER_OWNER) {
         this.stagingUploads.delete(uploadKey)
         await rm(upload.dir, { recursive: true, force: true }).catch(() => undefined)
-        throw refusal('invalid_params', `Staged file exceeds the ${MAX_STAGE_BYTES} byte limit.`)
+        throw refusal('invalid_params', `Staged files for this editor tab exceed the ${MAX_STAGED_BYTES_PER_OWNER} byte limit.`)
       }
       await appendFile(upload.fullPath, chunk)
       upload.bytes += chunk.length
@@ -993,14 +1029,27 @@ export class Workbench {
 
     this.stagingUploads.delete(uploadKey)
     const workspaceId = `staged://${safeOwner}/${safeToken}`
-    this.staged.set(workspaceId, { owner, dir: upload.dir, fileName: upload.fileName })
+    this.staged.set(workspaceId, { owner, dir: upload.dir, fileName: upload.fileName, bytes: upload.bytes })
     // Release any older staged copy for this tab once the new copy is ready.
     await this.cleanupStagedForOwner(owner, workspaceId)
     return { workspaceId, filePath: upload.fileName, bytes: upload.bytes, done: true }
   }
 
+  /** Bytes this editor tab currently holds across its completed staged workspaces and in-flight uploads. */
+  private stagedBytesForOwner(owner: string): number {
+    let total = 0
+    for (const [key, upload] of this.stagingUploads) {
+      if (upload.owner === owner) total += upload.bytes
+    }
+    for (const entry of this.staged.values()) {
+      if (entry.owner === owner) total += entry.bytes
+    }
+    return total
+  }
+
   /** A data file's schema, and a Parquet file's metadata, read where the file is. */
   private async inspect(input: InspectInput, ctx: PanelRequestContext): Promise<InspectOutput> {
+    this.touchOwner(this.callerKey(ctx.panel))
     const workspaceId = input?.workspaceId ?? null
     const file = String(input?.path ?? '')
     if (file === '') throw refusal('invalid_params', 'workbench.inspect needs a file path.')
@@ -1034,6 +1083,7 @@ export class Workbench {
   /** Writes a finished result to a file, so the editor can save or copy it. */
   private async exportRun(input: ExportInput, ctx: PanelRequestContext): Promise<ExportPlan> {
     const owner = this.callerKey(ctx.panel)
+    this.touchOwner(owner)
     const run = this.runs.get(input?.runId)
     if (!run || run.owner !== owner) throw refusal('invalid_params', 'This result is no longer available. Run the query again.')
     if (run.state !== 'done' || run.outcome?.statements !== 'captured') throw refusal('invalid_params', 'Only a query that returned rows can be exported.')
@@ -1137,6 +1187,8 @@ export class Workbench {
     if (!input || typeof input.host !== 'string' || input.host.trim() === '') {
       throw refusal('invalid_params', 'Enter a server host or IP (e.g. 192.0.2.10).')
     }
+    const sshProblem = validateSshTarget(input)
+    if (sshProblem !== null) throw refusal('invalid_params', sshProblem)
     if (typeof input.path !== 'string' || input.path.trim() === '') {
       throw refusal('invalid_params', 'Enter a remote directory path (e.g. /data/lake or ~).')
     }
@@ -1168,6 +1220,7 @@ export class Workbench {
   /** One slice of an export, base64 so the frame can hand it straight to the save dialog. */
   private async exportChunk(input: ExportChunkInput, ctx: PanelRequestContext): Promise<ExportChunkOutput> {
     const owner = this.callerKey(ctx.panel)
+    this.touchOwner(owner)
     // The chunk reads the file the export wrote, wherever that was: the run remembers it.
     const run = this.runs.get(input?.runId)
     if (!run || run.owner !== owner || run.exportPath === undefined || run.exportFormat !== input.format) {

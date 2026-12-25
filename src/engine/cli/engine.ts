@@ -198,6 +198,8 @@ export function pageRow(stored: { query: string; columns: string[]; types: strin
 
 
 const literal = (text: string): string => `'${text.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`
+/** Cap stdout from one CLI script so a runaway result cannot grow the worker's memory without bound. */
+const MAX_CLI_OUT_BYTES = 16 * 1024 * 1024
 const ident = (name: string): string => `"${name.replace(/"/g, '""')}"`
 
 /**
@@ -289,17 +291,24 @@ export class CliEngine implements SqlEngine {
         reject(new EngineError('engine', `The DuckDB CLI is not at ${this.cliPath}. Set its path in the plugin's settings, or switch the engine back to Built-in.`))
         return
       }
-      // Node refuses to start a .cmd or .bat directly on Windows; those go through the shell, with
-      // every argument quoted, as a person would type them. The file path holds no newlines.
+      // Node refuses to start a .cmd or .bat directly on Windows; those go through cmd.exe with
+      // every argument quoted explicitly (no `shell: true`, whose implicit concatenation warns and
+      // is harder to reason about). The file path holds no newlines or quotes.
       const batch = needsShell(this.cliPath)
       // No `-csv`: every answer is read as JSON of one object per row, which is the only shape that
       // keeps a NULL apart from the text NULL and a wide number apart from a rounded double.
       const args = ['-batch', '-f', file]
       const quoted = (text: string): string => `"${text.replace(/"/g, '""')}"`
       const child = batch
-        ? spawn(quoted(this.cliPath), args.map(quoted), { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], shell: true })
+        ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${quoted(this.cliPath)} ${args.map(quoted).join(' ')}"`], {
+            cwd,
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsVerbatimArguments: true
+          })
         : spawn(this.cliPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
       let out = ''
+      let outBytes = 0
       let err = ''
       let settled = false
       const stop = (error: EngineError): void => {
@@ -313,6 +322,11 @@ export class CliEngine implements SqlEngine {
       timer.unref?.()
       this.live.set(key, { child, stop })
       child.stdout?.on('data', (chunk: Buffer) => {
+        if (outBytes + chunk.length > MAX_CLI_OUT_BYTES) {
+          stop(new EngineError('engine', `The DuckDB CLI produced more than ${MAX_CLI_OUT_BYTES} bytes of output. Narrow the query or export the result instead.`))
+          return
+        }
+        outBytes += chunk.length
         out += chunk.toString('utf8')
       })
       child.stderr?.on('data', (chunk: Buffer) => {
