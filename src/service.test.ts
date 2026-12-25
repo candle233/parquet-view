@@ -10,6 +10,7 @@ import { fingerprintFile } from './engine/locate'
 import type { RemoteChoices } from './engine/remote/choices'
 import type { Cell, RunState } from './protocol'
 import { Workbench } from './service'
+import { timeZoneFor } from './settings'
 
 const OUTCOME: RunOutcome = { rowCount: 3, columnCount: 2, columns: ['a', 'b'], types: ['INTEGER', 'VARCHAR'], statements: 'captured', truncated: false, elapsedMs: 4 }
 const PAGE: PageData = { columns: ['a', 'b'], types: ['INTEGER', 'VARCHAR'], rows: [[1, 1, 'x'], [2, 2, 'y']], rowCount: 3, returned: 2, shortened: false }
@@ -222,7 +223,7 @@ test('starts a run at once and posts its end state to the editor that asked', as
   assert.ok(typeof runId === 'string' && runId.length > 0)
   assert.equal(engine.specs.length, 1)
   assert.equal(engine.specs[0].autoLimit, 50)
-  assert.equal(engine.specs[0].timeZone === 'UTC', false)
+  assert.equal(engine.specs[0].timeZone, timeZoneFor(false))
   assert.equal(worker.posts.length, 0)
 
   engine.finish(runId)
