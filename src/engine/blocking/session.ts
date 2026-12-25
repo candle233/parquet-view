@@ -115,10 +115,18 @@ export class DuckSession {
     // Make the advertised built-in limits explicit rather than relying on wasm defaults.
     this.query(`SET memory_limit = '3GiB'`)
     this.query('SET threads = 1')
-    // Load the JSON extension now: the first TO_JSON() call anywhere costs ~110 ms of one-time
-    // initialisation, and every page projects rows through it. Paying it at startup keeps a
-    // fresh tab's first page fast.
-    this.query('SELECT TO_JSON(1)')
+    // Load the reader extensions now. Both are bundled in the wasm module, so `LOAD` needs no
+    // network, and each pays a one-time initialisation: parquet ~170 ms on the first read of a
+    // Parquet file, json ~100 ms on the first TO_JSON() (every page projects rows through it).
+    // Paying them at startup keeps a fresh tab's first query and first page fast. A build that
+    // lacks one still works: the statement that needs it loads it on demand and reports any error.
+    for (const extension of ['parquet', 'json']) {
+      try {
+        this.query(`LOAD ${extension}`)
+      } catch (error) {
+        this.log?.(`could not preload the ${extension} extension: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     return { op: 'open', version: this.duck.getVersion() }
   }
 
