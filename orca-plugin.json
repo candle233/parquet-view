@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "data-workbench",
   "name": "Data Workbench",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Query data files in a workspace with DuckDB SQL and browse results by page.",
   "icon": "assets/icon.png",
   "engines": {
