@@ -393,7 +393,7 @@ export class SqliteEngine implements SqlEngine {
     const stored = this.runs.get(runId)
     if (!stored) throw new EngineError('unknown-run', 'This result is no longer available. Run the query again.')
     if (/^(PRAGMA|EXPLAIN)\b/i.test(stored.query.trim())) {
-      return { title: '统计摘要', columns: ['column_name', 'column_type', 'count'], rows: stored.columns.map((c, i) => [c, stored.types[i], stored.rowCount]) }
+      return { title: 'Summary Statistics', columns: ['column_name', 'column_type', 'count'], rows: stored.columns.map((c, i) => [c, stored.types[i], stored.rowCount]) }
     }
     const db = await this.openReadOnly(stored.dbPath)
     try {
@@ -421,7 +421,7 @@ export class SqliteEngine implements SqlEngine {
         ])
       }
       return {
-        title: '统计摘要',
+        title: 'Summary Statistics',
         columns: ['column_name', 'column_type', 'min', 'max', 'approx_unique', 'avg', 'count', 'null_percentage'],
         rows
       }
@@ -434,7 +434,7 @@ export class SqliteEngine implements SqlEngine {
     const stored = this.runs.get(runId)
     if (!stored) throw new EngineError('unknown-run', 'This result is no longer available. Run the query again.')
     if (target.format === 'parquet') {
-      throw new EngineError('bad-request', 'SQLite 引擎直接导出支持 CSV 和 NDJSON；如需 Parquet，请导出 CSV/NDJSON 或使用 DuckDB。')
+      throw new EngineError('bad-request', 'Direct SQLite export supports CSV and NDJSON; export CSV/NDJSON or use DuckDB for Parquet.')
     }
     const db = await this.openReadOnly(stored.dbPath)
     const handle = await fsOpen(target.path, 'w')

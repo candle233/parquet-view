@@ -243,10 +243,10 @@ export class OrcaEnvRunner implements SshRunner {
   private async openTerminal(env: string, preferredPath: string): Promise<PooledEnvTerminal> {
     const attempts: string[][] = []
     if (preferredPath.startsWith('/')) {
-      attempts.push(['terminal', 'create', '--environment', env, '--worktree', `path:${preferredPath}`, '--title', '数据工作台', '--json'])
+      attempts.push(['terminal', 'create', '--environment', env, '--worktree', `path:${preferredPath}`, '--title', 'Data Workbench', '--json'])
     }
-    attempts.push(['terminal', 'create', '--environment', env, '--worktree', 'active', '--title', '数据工作台', '--json'])
-    attempts.push(['terminal', 'create', '--environment', env, '--title', '数据工作台', '--json'])
+    attempts.push(['terminal', 'create', '--environment', env, '--worktree', 'active', '--title', 'Data Workbench', '--json'])
+    attempts.push(['terminal', 'create', '--environment', env, '--title', 'Data Workbench', '--json'])
 
     let lastError = ''
     for (const args of attempts) {
@@ -266,7 +266,7 @@ export class OrcaEnvRunner implements SshRunner {
     const firstPath = wtParsed?.result?.worktrees?.find((w) => typeof w.path === 'string' && w.path.trim() !== '')?.path
     if (firstPath) {
       const res = await this.runCli(
-        ['terminal', 'create', '--environment', env, '--worktree', `path:${firstPath}`, '--title', '数据工作台', '--json'],
+        ['terminal', 'create', '--environment', env, '--worktree', `path:${firstPath}`, '--title', 'Data Workbench', '--json'],
         CLI_CALL_TIMEOUT_MS
       )
       const parsed = res.code === 0 ? parseJsonSafe<OrcaTerminalReadPayload>(res.out) : null
@@ -280,8 +280,8 @@ export class OrcaEnvRunner implements SshRunner {
 
     throw new EngineError(
       'engine',
-      `无法在 Orca 远端环境 ${env} 上打开终端：${lastError || '连接失败'}`,
-      '请确认该服务器在 Orca 中处于已连接状态，或在“远端服务器”窗口改用手动直连。'
+      `Could not open a terminal on Orca remote environment ${env}: ${lastError || 'connection failed'}`,
+      'Make sure the server is connected in Orca, or use manual direct connection in the Remote dialog.'
     )
   }
 

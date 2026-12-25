@@ -352,10 +352,10 @@ test('reads the columns of the result for its schema view', async () => {
   assert.deepEqual(h.client.snapshot.schema, { columns: [{ name: 'a', type: 'INTEGER' }, { name: 'b', type: 'VARCHAR' }], unavailable: null })
   assert.deepEqual(h.callsTo('workbench.describe').map((call) => call.input), [{ runId: 'r1' }])
   // A result with no columns says why rather than showing an empty table.
-  h.answers['workbench.describe'] = () => ({ columns: [], unavailable: '这条语句不返回行，因此没有列。' })
+  h.answers['workbench.describe'] = () => ({ columns: [], unavailable: 'This statement returns no rows, so it has no columns.' })
   await h.client.loadSchema()
   const after = h.client.snapshot.schema as { columns: unknown[]; unavailable: string | null } | null
-  assert.ok(after !== null && after.unavailable === '这条语句不返回行，因此没有列。', JSON.stringify(after))
+  assert.ok(after !== null && after.unavailable === 'This statement returns no rows, so it has no columns.', JSON.stringify(after))
 })
 
 test('asks for nothing before a run has finished', async () => {
@@ -404,7 +404,7 @@ test('clears previous files immediately when switching sources and never sticks 
   // If the remote listing stalls past timeout, loading clears and an actionable error is shown.
   await pending
   assert.equal(client.snapshot.filesLoading, false)
-  assert.match(client.snapshot.filesError ?? '', /超时/)
+  assert.match(client.snapshot.filesError ?? '', /timed out/)
   assert.deepEqual(client.snapshot.files, [])
   void activeResolve
   client.dispose()

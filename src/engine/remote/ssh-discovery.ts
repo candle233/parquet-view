@@ -227,7 +227,7 @@ export async function discoverOrcaSshSources(runCli: CliJsonRunner = defaultOrca
         source: 'orca',
         transport: 'orca-env',
         environment: item.name,
-        label: `${item.name} (已连接)`,
+        label: `${item.name} (connected)`,
         host: item.name,
         path: '~',
         connected: true

@@ -88,7 +88,7 @@ test('a real shell carries a script with quotes, a semicolon and a backslash thr
   const folder = path.posix.join('/tmp', `dw-test-${String(process.pid)}-b`)
   const target = { nonce, cwd: '/tmp', engine: 'sh', args: [], script: '', folder }
   // Every character a shell would otherwise read as syntax, plus a backslash `printf %b` must keep.
-  const script = String.raw`printf '%s\n' "it's; rm -rf /tmp/never" 'a\b' "中文"`
+  const script = String.raw`printf '%s\n' "it's; rm -rf /tmp/never" 'a\b' "café"`
   try {
     for (const line of scriptLines(target, script)) child.stdin.write(`${line}\n`)
     child.stdin.write(`${runLine({ ...target, args: [] })}\n`)
@@ -101,7 +101,7 @@ test('a real shell carries a script with quotes, a semicolon and a backslash thr
     assert.equal(answer.state, 'done', screen)
     assert.ok(answer.state === 'done')
     assert.equal(answer.code, 0, answer.err)
-    assert.equal(answer.out, `it's; rm -rf /tmp/never\na\\b\n中文\n`)
+    assert.equal(answer.out, `it's; rm -rf /tmp/never\na\\b\ncafé\n`)
   } finally {
     child.kill()
   }

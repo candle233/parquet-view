@@ -369,7 +369,7 @@ test('SshEngine runs remote DuckDB and SQLite queries with LIMIT/OFFSET paging, 
           return { code: 0, out: JSON.stringify({ rows: [[1, 10, 'alpha'], [2, 20, 'beta']], count: 100 }), err: '' }
         }
         if (req.op === 'summarize') {
-          return { code: 0, out: JSON.stringify({ title: '统计摘要', columns: ['column_name', 'count'], rows: [['id', 100]] }), err: '' }
+          return { code: 0, out: JSON.stringify({ title: 'Summary Statistics', columns: ['column_name', 'count'], rows: [['id', 100]] }), err: '' }
         }
       }
       // Remote DuckDB SQL script

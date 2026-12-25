@@ -21,10 +21,10 @@ test('splits several lines that arrive in one chunk and drops empty ones', () =>
 
 test('accepts byte chunks split inside a multi-byte character', () => {
   const decoder = new LineDecoder()
-  const bytes = new TextEncoder().encode('{"s":"数据"}\n')
+  const bytes = new TextEncoder().encode('{"s":"données"}\n')
   const cut = 8
   assert.deepEqual(decoder.push(bytes.subarray(0, cut)), [])
-  assert.deepEqual(decoder.push(bytes.subarray(cut)), ['{"s":"数据"}'])
+  assert.deepEqual(decoder.push(bytes.subarray(cut)), ['{"s":"données"}'])
 })
 
 test('keeps a large line intact', () => {

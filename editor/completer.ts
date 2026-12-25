@@ -7,7 +7,7 @@ import { completionsAt, type CompletionItem, type Completions, type CompletionCo
 import { messages } from './i18n'
 
 export interface CompleterOptions {
-  /** What can be completed at any moment: the files, the columns of the last result, and the UI locale. */
+  /** What can be completed at any moment: the files and the columns of the last result. */
   context: () => CompletionContext
   /** How many items to show at once in the popup. */
   maxItems?: number
@@ -32,7 +32,7 @@ export function attachCompletions(editor: AceEditor, host: HTMLElement, options:
   const box = document.createElement('div')
   box.className = 'dw-complete dw-hidden'
   box.setAttribute('role', 'listbox')
-  box.setAttribute('aria-label', messages(options.context().locale ?? 'zh').completionsAria)
+  box.setAttribute('aria-label', messages().completionsAria)
   host.append(box)
 
   let open: Completions | null = null
@@ -126,7 +126,7 @@ export function attachCompletions(editor: AceEditor, host: HTMLElement, options:
       close()
       return
     }
-    show(found, messages(ctx.locale ?? 'zh').completionsAria)
+    show(found, messages().completionsAria)
   }
 
   const move = (step: number): void => {

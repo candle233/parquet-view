@@ -1,9 +1,6 @@
 // The plugin's settings: the keys Orca shows in Settings, and how code reads them.
 
-export type LanguageSetting = 'auto' | 'zh' | 'en'
-
 export interface WorkbenchSettings {
-  language: LanguageSetting
   autoLimit: boolean
   defaultLimit: number
   pageSize: number
@@ -22,7 +19,6 @@ export const MAX_PAGE_SIZE = 5000
 export const MAX_AUTO_LIMIT = 1_000_000
 
 const DEFAULTS: WorkbenchSettings = {
-  language: 'auto',
   autoLimit: true,
   defaultLimit: 1000,
   pageSize: 100,
@@ -50,85 +46,76 @@ export interface SettingContribution {
 /** Mirrors `contributes.settings` in orca-plugin.json; settings.test.ts keeps the two in step. */
 export const SETTINGS: SettingContribution[] = [
   {
-    key: 'language',
-    title: 'Interface language / 界面语言',
-    description: 'UI language for Data Workbench. Auto follows Orca. / 数据工作台界面语言，自动时跟随 Orca。',
-    type: 'string',
-    default: DEFAULTS.language,
-    enum: ['auto', 'zh', 'en'],
-    enumLabels: ['Auto / 自动', '中文', 'English']
-  },
-  {
     key: 'autoLimit',
-    title: 'Add a LIMIT automatically / 自动添加 LIMIT',
-    description: 'Cap a query that has no LIMIT of its own at "Default row limit", so a wide-open SELECT cannot flood the editor. / 为没有 LIMIT 的查询自动添加上限，防止全表查询撑爆内存。',
+    title: 'Add a LIMIT automatically',
+    description: 'Cap a query that has no LIMIT of its own at "Default row limit", so a wide-open SELECT cannot flood the editor.',
     type: 'boolean',
-    default: DEFAULTS.autoLimit
+    default: true
   },
   {
     key: 'defaultLimit',
-    title: 'Default row limit / 默认行数上限',
-    description: 'Rows kept when a limit is added automatically. / 自动添加 LIMIT 时保留的行数。',
+    title: 'Default row limit',
+    description: 'Rows kept when a limit is added automatically.',
     type: 'integer',
-    default: DEFAULTS.defaultLimit,
+    default: 1000,
     minimum: 1,
-    maximum: MAX_AUTO_LIMIT
+    maximum: 1000000
   },
   {
     key: 'pageSize',
-    title: 'Rows per page / 每页行数',
-    description: 'Rows fetched for one page of a result. A page is cut shorter when its text passes the transport limit. / 每页拉取的结果行数；超出传输上限时会自动缩短本页。',
+    title: 'Rows per page',
+    description: 'Rows fetched for one page of a result. A page is cut shorter when its text passes the transport limit.',
     type: 'integer',
-    default: DEFAULTS.pageSize,
+    default: 100,
     minimum: 1,
-    maximum: MAX_PAGE_SIZE
+    maximum: 5000
   },
   {
     key: 'dateTimeFormat',
-    title: 'Date and time format / 日期时间格式',
-    description: 'ISO8601, or a DuckDB strftime format such as %Y-%m-%d %H:%M:%S, for DATE, TIME and TIMESTAMP columns. / DATE、TIME、TIMESTAMP 列的显示格式（ISO8601 或 DuckDB strftime）。',
+    title: 'Date and time format',
+    description: 'ISO8601, or a DuckDB strftime format such as %Y-%m-%d %H:%M:%S, for DATE, TIME and TIMESTAMP columns.',
     type: 'string',
-    default: DEFAULTS.dateTimeFormat,
+    default: 'ISO8601',
     maxLength: 128
   },
   {
     key: 'outputDateTimeFormatInUTC',
-    title: 'Show timestamps with a time zone in UTC / 以 UTC 显示带时区时间戳',
-    description: 'Off: show them in this computer\u2019s local zone. / 关闭时按本机时区显示。',
+    title: 'Show timestamps with a time zone in UTC',
+    description: 'Off: show them in this computer’s local zone.',
     type: 'boolean',
-    default: DEFAULTS.utc
+    default: true
   },
   {
     key: 'engine',
-    title: 'Engine / 查询引擎',
-    description: 'Built-in: ships with the plugin, single-threaded, ~3 GiB memory. DuckDB CLI: multi-threaded with full system memory. / 内置引擎随插件自带（约 3 GiB 内存）；DuckDB CLI 支持多线程与更大内存。',
+    title: 'Engine',
+    description: 'Built-in: ships with the plugin, single-threaded, ~3 GiB memory. DuckDB CLI: multi-threaded with full system memory.',
     type: 'string',
-    default: DEFAULTS.engine,
-    enum: ['wasm', 'cli'],
-    enumLabels: ['Built-in / 内置', 'DuckDB CLI']
+    default: 'wasm',
+    enum: ['wasm',"cli"],
+    enumLabels: ['Built-in',"DuckDB CLI"]
   },
   {
     key: 'cliPath',
-    title: 'DuckDB CLI path / DuckDB CLI 路径',
-    description: 'The duckdb executable the CLI engine runs. Nothing is downloaded for you. / CLI 引擎使用的 duckdb 可执行文件路径；插件不会自动下载。',
+    title: 'DuckDB CLI path',
+    description: 'The duckdb executable the CLI engine runs. Nothing is downloaded for you.',
     type: 'string',
-    default: DEFAULTS.cliPath,
+    default: '',
     maxLength: 1024
   },
   {
     key: 'remoteCliPath',
-    title: 'DuckDB CLI on the remote machine / 远端主机 DuckDB CLI 路径',
-    description: 'Empty: auto-detect duckdb on that machine (~/.duckdb/cli/latest, ~/.local/bin, /usr/local/bin, /usr/bin, PATH). / 留空时在远端主机自动查找 duckdb。',
+    title: 'DuckDB CLI on the remote machine',
+    description: 'Empty: auto-detect duckdb on that machine (~/.duckdb/cli/latest, ~/.local/bin, /usr/local/bin, /usr/bin, PATH).',
     type: 'string',
-    default: DEFAULTS.remoteCliPath,
+    default: '',
     maxLength: 1024
   },
   {
     key: 'exportDirectory',
-    title: 'Export folder / 导出目录',
-    description: 'Where exports too large for the save dialog are written. Empty: use the plugin folder. / 超过保存对话框上限的导出文件存放目录；留空则保存到插件目录。',
+    title: 'Export folder',
+    description: 'Where exports too large for the save dialog are written. Empty: use the plugin folder.',
     type: 'string',
-    default: DEFAULTS.exportDirectory,
+    default: '',
     maxLength: 1024
   }
 ]
@@ -142,10 +129,8 @@ export function readSettings(values: Record<string, unknown>): WorkbenchSettings
     typeof values[key] === 'number' && Number.isInteger(values[key]) ? clamp(values[key] as number, minimum, maximum) : fallback
   const text = (key: string, fallback: string): string => (typeof values[key] === 'string' && values[key] !== '' ? (values[key] as string) : fallback)
 
-  const language: LanguageSetting = values.language === 'zh' || values.language === 'en' || values.language === 'auto' ? values.language : DEFAULTS.language
 
   return {
-    language,
     autoLimit: boolean('autoLimit', DEFAULTS.autoLimit),
     defaultLimit: integer('defaultLimit', DEFAULTS.defaultLimit, 1, MAX_AUTO_LIMIT),
     pageSize: integer('pageSize', DEFAULTS.pageSize, 1, MAX_PAGE_SIZE),

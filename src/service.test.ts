@@ -409,7 +409,7 @@ test('one machine is given a path without touching the other, and a local worksp
   // A local workspace has no remote engine at all, and says so rather than pretending.
   const local = await start({}, 'local', { choices })
   const state = await local.worker.request('workbench.remoteEngine', { workspaceId: 'w1' }, { panel: EDITOR })
-  assert.match(state.unavailable ?? '', /本机/)
+  assert.match(state.unavailable ?? '', /on this computer/)
   await assert.rejects(local.worker.request('workbench.setRemoteEngine', { workspaceId: 'w1', engine: '/usr/bin/duckdb' }, { panel: EDITOR }))
 })
 
@@ -420,7 +420,7 @@ test('a path that is not a path on that machine is refused', async () => {
   for (const engine of ['C:\\tools\\duckdb.exe', 'duckdb', '~/bin/duckdb']) {
     const error = await worker.request('workbench.setRemoteEngine', { workspaceId: 'w1', engine }, { panel: EDITOR }).catch((caught: unknown) => caught)
     assert.ok(error instanceof Error, `${engine} was accepted`)
-    assert.match((error as Error).message, /绝对路径/, engine)
+    assert.match((error as Error).message, /absolute path/, engine)
   }
   assert.deepEqual([...choices.byHost], [])
 })

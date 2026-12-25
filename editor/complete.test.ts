@@ -2,7 +2,7 @@ import { assert, test } from 'orca/testing'
 import { completionsAt, applyCompletion } from './complete'
 
 const FILES = ['data/sales.parquet', 'data/old/sales.parquet', 'exports/report.csv', 'my folder/sales_2026.parquet']
-const COLUMNS = ['id', 'name', 'amount', 'at', 'flag', '_internal', '地区', '金额']
+const COLUMNS = ['id', 'name', 'amount', 'at', 'flag', '_internal', 'café', 'total']
 
 const at = (text: string, marker = '|') => {
   const cursor = text.indexOf(marker)
@@ -44,7 +44,7 @@ test('matches SQL commands and data fields only after a letter is typed', () => 
   const col = at('SELECT na| FROM t')
   const colAnswer = completionsAt(col.text, col.cursor, { files: FILES, columns: COLUMNS })
   assert.deepEqual(colAnswer?.items.map((item) => item.label), ['name'])
-  assert.equal(colAnswer?.items[0].detail, '列')
+  assert.equal(colAnswer?.items[0].detail, 'Column')
 
   const cmd = at('SELECT * FROM t wh|')
   const cmdAnswer = completionsAt(cmd.text, cmd.cursor, { files: FILES, columns: COLUMNS })
@@ -52,7 +52,7 @@ test('matches SQL commands and data fields only after a letter is typed', () => 
 
   const fieldAndCmd = at('SELECT * FROM t WHERE a|')
   const mixed = completionsAt(fieldAndCmd.text, fieldAndCmd.cursor, { files: FILES, columns: COLUMNS })
-  assert.ok(mixed?.items.some((item) => item.label === 'amount' && item.detail === '列'), JSON.stringify(mixed?.items))
+  assert.ok(mixed?.items.some((item) => item.label === 'amount' && item.detail === 'Column'), JSON.stringify(mixed?.items))
   assert.ok(mixed?.items.some((item) => item.label === 'AND' && item.detail === 'SQL'), JSON.stringify(mixed?.items))
   // Does not pollute column/command results with unrelated files just because `.parquet` contains `a`.
   assert.equal(mixed?.items.some((item) => item.label === 'data/sales.parquet'), false, JSON.stringify(mixed?.items))
@@ -61,9 +61,9 @@ test('matches SQL commands and data fields only after a letter is typed', () => 
   const under = at('SELECT _i| FROM t')
   assert.deepEqual(completionsAt(under.text, under.cursor, { files: FILES, columns: COLUMNS })?.items.map((item) => item.label), ['_internal'])
 
-  // Unicode / Chinese column names match once a Chinese character is typed.
-  const cjk = at('SELECT 地| FROM t')
-  assert.deepEqual(completionsAt(cjk.text, cjk.cursor, { files: FILES, columns: COLUMNS })?.items.map((item) => item.label), ['地区'])
+  // Unicode column names match once a non-ASCII letter is typed.
+  const unicode = at('SELECT caf| FROM t')
+  assert.deepEqual(completionsAt(unicode.text, unicode.cursor, { files: FILES, columns: COLUMNS })?.items.map((item) => item.label), ['café'])
 })
 
 test('matches qualified columns after a table dot only once a letter is typed after the dot', () => {
@@ -133,18 +133,15 @@ test('suppresses completions inside comments, non-path string literals, middle o
   assert.equal(completionsAt(exactColumnCaseInsensitive.text, exactColumnCaseInsensitive.cursor, { files: FILES, columns: COLUMNS }), null)
 })
 
-test('supports explicit Ctrl+Space invocation on empty prefixes and localizes detail labels for zh and en', () => {
+test('supports explicit Ctrl+Space invocation on empty prefixes with English detail labels', () => {
   const afterWhere = at('SELECT * FROM t WHERE |')
-  const explicit = completionsAt(afterWhere.text, afterWhere.cursor, { files: FILES, columns: COLUMNS, locale: 'en' }, { explicit: true })
+  const explicit = completionsAt(afterWhere.text, afterWhere.cursor, { files: FILES, columns: COLUMNS }, { explicit: true })
   assert.ok(explicit?.items.some((item) => item.label === 'amount' && item.detail === 'Column'), JSON.stringify(explicit?.items))
   assert.ok(explicit?.items.some((item) => item.label === 'SELECT' && item.detail === 'SQL'), JSON.stringify(explicit?.items))
 
   const quotedEmpty = at("SELECT * FROM read_parquet('|')")
-  const explicitFile = completionsAt(quotedEmpty.text, quotedEmpty.cursor, { files: FILES, columns: COLUMNS, locale: 'en' }, { explicit: true })
+  const explicitFile = completionsAt(quotedEmpty.text, quotedEmpty.cursor, { files: FILES, columns: COLUMNS }, { explicit: true })
   assert.ok(explicitFile?.items.some((item) => item.label === 'data/sales.parquet' && item.detail === 'Data file'))
-
-  const zhFile = completionsAt(quotedEmpty.text, quotedEmpty.cursor, { files: FILES, columns: COLUMNS, locale: 'zh' }, { explicit: true })
-  assert.ok(zhFile?.items.some((item) => item.label === 'data/sales.parquet' && item.detail === '数据文件'))
 })
 
 test('applying a completion replaces only the word the cursor is in', () => {

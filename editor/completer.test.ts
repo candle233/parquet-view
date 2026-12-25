@@ -1,7 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { AceDelta, AceEditor, AcePosition, AceRange } from './ace-global'
 import { attachCompletions, shouldAutoTrigger } from './completer'
-import type { Locale } from './i18n'
 
 class FakeClassList {
   private readonly set = new Set<string>()
@@ -164,7 +163,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 test('shouldAutoTrigger opens only on single-line letter input when closed', () => {
   const pos = { row: 0, column: 0 }
   assert.equal(shouldAutoTrigger({ action: 'insert', start: pos, end: pos, lines: ['a'] }, false), true)
-  assert.equal(shouldAutoTrigger({ action: 'insert', start: pos, end: pos, lines: ['地'] }, false), true)
+  assert.equal(shouldAutoTrigger({ action: 'insert', start: pos, end: pos, lines: ['é'] }, false), true)
   assert.equal(shouldAutoTrigger({ action: 'insert', start: pos, end: pos, lines: [' '] }, false), false)
   assert.equal(shouldAutoTrigger({ action: 'insert', start: pos, end: pos, lines: ['1'] }, false), false)
   assert.equal(shouldAutoTrigger({ action: 'insert', start: pos, end: pos, lines: ['.'] }, false), false)
@@ -180,9 +179,8 @@ test('completer popup stays closed on spaces, digits, and cursor moves, and open
   ;(globalThis as unknown as { document: unknown }).document = { createElement: (tag: string) => new FakeNode(tag) }
   const host = new FakeNode('div')
   const fake = createFakeEditor('SELECT * FROM t WHERE')
-  let locale: Locale = 'zh'
   const dispose = attachCompletions(fake.editor, host as unknown as HTMLElement, {
-    context: () => ({ files: ['data/sales.parquet'], columns: ['amount', 'name', '地区'], locale })
+    context: () => ({ files: ['data/sales.parquet'], columns: ['amount', 'name', 'café'] })
   })
   const box = host.children[0]
   assert.equal(box.classList.contains('dw-hidden'), true)
@@ -211,14 +209,13 @@ test('completer popup stays closed on spaces, digits, and cursor moves, and open
   await flush()
   assert.equal(box.classList.contains('dw-hidden'), false)
   assert.equal(box.children[0].children[0].textContent, 'amount')
-  assert.equal(box.children[0].children[1].textContent, '列')
+  assert.equal(box.children[0].children[1].textContent, 'Column')
 
   // Moving the cursor away closes the open popup.
   fake.moveCursor(0)
   assert.equal(box.classList.contains('dw-hidden'), true)
 
-  // Switch locale to English, type `n` -> localized detail badge `Column` and Enter applies it cleanly.
-  locale = 'en'
+  // Type `n` -> detail badge `Column` and Enter applies it cleanly.
   fake.moveCursor(fake.value().length)
   fake.backspace()
   fake.type('n')

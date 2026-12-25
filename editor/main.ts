@@ -1,14 +1,14 @@
 // Entry one: a `.duck.sql` (or `.sql`) query document. Wires Orca's editable text document
 // session to the shared Query Workbench frame.
 import { fingerprintOf } from '../src/fingerprint'
-import { messages, resolveLocale } from './i18n'
+import { messages } from './i18n'
 import { start } from './sync'
 import { mountWorkbench, prepareWorkbenchDocument } from './workbench-frame'
 
 async function boot(): Promise<void> {
   prepareWorkbenchDocument()
 
-  // Resolves once the theme, the locale and the first document are in.
+  // Resolves once the theme and the first document are in.
   const doc = await start()
 
   // Start resolving the document's workspace immediately in parallel with Ace/DOM boot so the
@@ -81,7 +81,6 @@ async function boot(): Promise<void> {
 boot().catch((error: unknown) => {
   const box = document.createElement('pre')
   box.style.cssText = 'margin:0;padding:12px;font:12px/1.5 monospace;color:var(--orca-destructive,#b00)'
-  const fallbackLocale = resolveLocale('auto', typeof orca !== 'undefined' ? orca.locale : undefined)
-  box.textContent = messages(fallbackLocale).bootErrorQuery(error instanceof Error ? error.message : String(error))
+  box.textContent = messages().bootErrorQuery(error instanceof Error ? error.message : String(error))
   document.body.replaceChildren(box)
 })

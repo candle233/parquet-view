@@ -5,7 +5,7 @@ import { fingerprintOf } from '../src/fingerprint'
 import type { DataFile, FileFingerprint, InspectInput, InspectOutput, LocateInput, LocateOutput } from '../src/protocol'
 import { MAX_DIRECT_BYTES, notFound, unlocated, type Unlocated } from './datafile'
 import { readerFor, sqlText } from './format'
-import { messages, type Locale } from './i18n'
+import { messages } from './i18n'
 
 /** Default timeout for locate and database table-discovery calls so opening never hangs. */
 export const DEFAULT_LOCATE_TIMEOUT_MS = 15_000
@@ -43,7 +43,7 @@ export function extractTableNames(kind: 'sqlite' | 'duckdb', inspected: InspectO
 /**
  * Initial SQL pre-filled in the query editor when opening a data file directly.
  * Deliberately omits a hard LIMIT clause so the workbench's Auto LIMIT + batch pager
- * (`上一批 / 下一批`, limit switcher) and subsequent WHERE edits work seamlessly.
+ * (Prev batch / Next batch, limit switcher) and subsequent WHERE edits work seamlessly.
  */
 export function initialQueryFor(filePath: string, options?: { table?: string; tables?: string[] }): string {
   const kind = kindOfDataFile(filePath)
@@ -75,8 +75,8 @@ export function queryFor(filePath: string, rows = 100, table?: string): string {
 }
 
 /** Resolves an actionable Unlocated explanation for a locate miss. */
-export function emptyLocateAnswer(bytes: number, found: LocateOutput, locale: Locale = 'zh'): Unlocated {
-  return unlocated(found.note, bytes, locale) ?? notFound(bytes, found.truncated, locale)
+export function emptyLocateAnswer(bytes: number, found: LocateOutput): Unlocated {
+  return unlocated(found.note, bytes) ?? notFound(bytes, found.truncated)
 }
 
 /** Contextual banner rendered in the Query Workbench result pane while locating or disambiguating a data file. */
@@ -96,7 +96,6 @@ export interface DataFileOpenerHost {
 }
 
 export interface DataFileOpenerTarget {
-  getLocale(): Locale
   getSql(): string
   setSql(sql: string): void
   setWorkspace(workspaceId: string | null): void
@@ -179,7 +178,7 @@ export function createDataFileOpener(
         host.inspect({ workspaceId, path: filePath }),
         timeoutMs,
         () => {
-          const m = messages(target.getLocale())
+          const m = messages()
           return m.fileTimeoutError(m.fileOpInspect, Math.round(timeoutMs / 1000))
         }
       ).catch(() => null)
@@ -206,7 +205,7 @@ export function createDataFileOpener(
       target.setSql(generated)
     }
 
-    const m = messages(target.getLocale())
+    const m = messages()
     target.notice(
       isReload ? m.noticeFileReloaded(filePath) : opts?.staged ? m.noticeFileOpenedStaged : m.noticeFileOpened(filePath)
     )
@@ -282,7 +281,7 @@ export function createDataFileOpener(
         host.locate({ workspaceId: id, fingerprint: currentPrint, extension: options.extension }),
         timeoutMs,
         () => {
-          const m = messages(target.getLocale())
+          const m = messages()
           return m.fileTimeoutError(m.fileOpLocate, Math.round(timeoutMs / 1000))
         }
       )
@@ -341,7 +340,7 @@ export function createDataFileOpener(
         }),
         timeoutMs,
         () => {
-          const m = messages(target.getLocale())
+          const m = messages()
           return m.fileTimeoutError(m.fileOpLocate, Math.round(timeoutMs / 1000))
         }
       )

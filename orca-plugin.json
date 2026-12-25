@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "id": "data-workbench",
-  "name": "数据工作台",
+  "name": "Data Workbench",
   "version": "0.1.0",
-  "description": "用 DuckDB SQL 查询工作区里的数据文件，分页查看结果。",
+  "description": "Query data files in a workspace with DuckDB SQL and browse results by page.",
   "icon": "assets/icon.png",
   "engines": {
     "orca": ">=1.4.248"
@@ -32,7 +32,7 @@
     "customEditors": [
       {
         "id": "query-editor",
-        "title": "数据查询",
+        "title": "Data Workbench",
         "extensions": [
           ".duck.sql"
         ],
@@ -41,7 +41,7 @@
       },
       {
         "id": "query-editor-sql",
-        "title": "数据查询",
+        "title": "Data Workbench",
         "extensions": [
           ".sql"
         ],
@@ -51,7 +51,7 @@
       },
       {
         "id": "data-file-parquet",
-        "title": "数据查询",
+        "title": "Data Workbench",
         "extensions": [
           ".parquet",
           ".parq",
@@ -63,7 +63,7 @@
       },
       {
         "id": "data-file-csv",
-        "title": "数据查询",
+        "title": "Data Workbench",
         "extensions": [
           ".csv",
           ".tsv"
@@ -74,7 +74,7 @@
       },
       {
         "id": "data-file-text",
-        "title": "数据查询",
+        "title": "Data Workbench",
         "extensions": [
           ".json",
           ".ndjson",
@@ -88,7 +88,7 @@
       },
       {
         "id": "data-file-db",
-        "title": "数据查询",
+        "title": "Data Workbench",
         "extensions": [
           ".sqlite",
           ".sqlite3",
@@ -105,7 +105,7 @@
     "newFiles": [
       {
         "id": "new-query",
-        "title": "新建数据查询",
+        "title": "New Data Query",
         "extension": ".duck.sql",
         "template": "assets/new-query.duck.sql"
       }
@@ -124,33 +124,16 @@
     ],
     "settings": [
       {
-        "key": "language",
-        "title": "Interface language / 界面语言",
-        "description": "UI language for Data Workbench. Auto follows Orca. / 数据工作台界面语言，自动时跟随 Orca。",
-        "type": "string",
-        "default": "auto",
-        "enum": [
-          "auto",
-          "zh",
-          "en"
-        ],
-        "enumLabels": [
-          "Auto / 自动",
-          "中文",
-          "English"
-        ]
-      },
-      {
         "key": "autoLimit",
-        "title": "Add a LIMIT automatically / 自动添加 LIMIT",
-        "description": "Cap a query that has no LIMIT of its own at \"Default row limit\", so a wide-open SELECT cannot flood the editor. / 为没有 LIMIT 的查询自动添加上限，防止全表查询撑爆内存。",
+        "title": "Add a LIMIT automatically",
+        "description": "Cap a query that has no LIMIT of its own at \"Default row limit\", so a wide-open SELECT cannot flood the editor.",
         "type": "boolean",
         "default": true
       },
       {
         "key": "defaultLimit",
-        "title": "Default row limit / 默认行数上限",
-        "description": "Rows kept when a limit is added automatically. / 自动添加 LIMIT 时保留的行数。",
+        "title": "Default row limit",
+        "description": "Rows kept when a limit is added automatically.",
         "type": "integer",
         "default": 1000,
         "minimum": 1,
@@ -158,8 +141,8 @@
       },
       {
         "key": "pageSize",
-        "title": "Rows per page / 每页行数",
-        "description": "Rows fetched for one page of a result. A page is cut shorter when its text passes the transport limit. / 每页拉取的结果行数；超出传输上限时会自动缩短本页。",
+        "title": "Rows per page",
+        "description": "Rows fetched for one page of a result. A page is cut shorter when its text passes the transport limit.",
         "type": "integer",
         "default": 100,
         "minimum": 1,
@@ -167,23 +150,23 @@
       },
       {
         "key": "dateTimeFormat",
-        "title": "Date and time format / 日期时间格式",
-        "description": "ISO8601, or a DuckDB strftime format such as %Y-%m-%d %H:%M:%S, for DATE, TIME and TIMESTAMP columns. / DATE、TIME、TIMESTAMP 列的显示格式（ISO8601 或 DuckDB strftime）。",
+        "title": "Date and time format",
+        "description": "ISO8601, or a DuckDB strftime format such as %Y-%m-%d %H:%M:%S, for DATE, TIME and TIMESTAMP columns.",
         "type": "string",
         "default": "ISO8601",
         "maxLength": 128
       },
       {
         "key": "outputDateTimeFormatInUTC",
-        "title": "Show timestamps with a time zone in UTC / 以 UTC 显示带时区时间戳",
-        "description": "Off: show them in this computer’s local zone. / 关闭时按本机时区显示。",
+        "title": "Show timestamps with a time zone in UTC",
+        "description": "Off: show them in this computer’s local zone.",
         "type": "boolean",
         "default": true
       },
       {
         "key": "engine",
-        "title": "Engine / 查询引擎",
-        "description": "Built-in: ships with the plugin, single-threaded, ~3 GiB memory. DuckDB CLI: multi-threaded with full system memory. / 内置引擎随插件自带（约 3 GiB 内存）；DuckDB CLI 支持多线程与更大内存。",
+        "title": "Engine",
+        "description": "Built-in: ships with the plugin, single-threaded, ~3 GiB memory. DuckDB CLI: multi-threaded with full system memory.",
         "type": "string",
         "default": "wasm",
         "enum": [
@@ -191,30 +174,30 @@
           "cli"
         ],
         "enumLabels": [
-          "Built-in / 内置",
+          "Built-in",
           "DuckDB CLI"
         ]
       },
       {
         "key": "cliPath",
-        "title": "DuckDB CLI path / DuckDB CLI 路径",
-        "description": "The duckdb executable the CLI engine runs. Nothing is downloaded for you. / CLI 引擎使用的 duckdb 可执行文件路径；插件不会自动下载。",
+        "title": "DuckDB CLI path",
+        "description": "The duckdb executable the CLI engine runs. Nothing is downloaded for you.",
         "type": "string",
         "default": "",
         "maxLength": 1024
       },
       {
         "key": "remoteCliPath",
-        "title": "DuckDB CLI on the remote machine / 远端主机 DuckDB CLI 路径",
-        "description": "Empty: auto-detect duckdb on that machine (~/.duckdb/cli/latest, ~/.local/bin, /usr/local/bin, /usr/bin, PATH). / 留空时在远端主机自动查找 duckdb。",
+        "title": "DuckDB CLI on the remote machine",
+        "description": "Empty: auto-detect duckdb on that machine (~/.duckdb/cli/latest, ~/.local/bin, /usr/local/bin, /usr/bin, PATH).",
         "type": "string",
         "default": "",
         "maxLength": 1024
       },
       {
         "key": "exportDirectory",
-        "title": "Export folder / 导出目录",
-        "description": "Where exports too large for the save dialog are written. Empty: use the plugin folder. / 超过保存对话框上限的导出文件存放目录；留空则保存到插件目录。",
+        "title": "Export folder",
+        "description": "Where exports too large for the save dialog are written. Empty: use the plugin folder.",
         "type": "string",
         "default": "",
         "maxLength": 1024

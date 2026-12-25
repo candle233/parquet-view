@@ -12,7 +12,7 @@ import {
   type DataFileOpenerTarget
 } from './file-opener'
 
-function makeTarget(initialLocale: 'zh' | 'en' = 'zh') {
+function makeTarget() {
   let sql = ''
   let workspaceId: string | null = null
   let activeFile: DataFile | null = null
@@ -23,7 +23,6 @@ function makeTarget(initialLocale: 'zh' | 'en' = 'zh') {
   const seededCols: string[] = []
 
   const target: DataFileOpenerTarget = {
-    getLocale: () => initialLocale,
     getSql: () => sql,
     setSql: (next) => {
       sql = next
@@ -92,7 +91,7 @@ test('generates auto-limited initial SQL for Parquet, CSV, SQLite, and DuckDB fi
 })
 
 test('directly opening a parquet or csv file locates it, populates SQL, loads sidebar files, and auto-runs with autoLimit', async () => {
-  const state = makeTarget('zh')
+  const state = makeTarget()
   const host: DataFileOpenerHost = {
     locate: async (): Promise<LocateOutput> => ({
       root: 'C:\\Projects\\demo',
@@ -123,7 +122,7 @@ test('directly opening a parquet or csv file locates it, populates SQL, loads si
 })
 
 test('directly opening a SQLite file discovers tables, seeds columns, and runs the first table', async () => {
-  const state = makeTarget('en')
+  const state = makeTarget()
   const inspectAnswer: InspectOutput = {
     path: 'db/app.sqlite',
     schema: {
@@ -166,7 +165,7 @@ test('directly opening a SQLite file discovers tables, seeds columns, and runs t
 
 test('handles fingerprint conflicts, workspace choices, >64MiB fallback, and locate timeout with Retry', async () => {
   // 1. Conflict picker -> selecting a file runs its query immediately.
-  const s1 = makeTarget('zh')
+  const s1 = makeTarget()
   const opener1 = createDataFileOpener(
     {
       locate: async () => ({ root: '/demo', workspaceId: 'ws-1', matches: ['a/sales.parquet', 'b/sales.parquet'], truncated: false }),
@@ -188,7 +187,7 @@ test('handles fingerprint conflicts, workspace choices, >64MiB fallback, and loc
   opener1.dispose()
 
   // 2. Workspace choices -> picking a workspace re-locates and opens the file.
-  const s2 = makeTarget('zh')
+  const s2 = makeTarget()
   const opener2 = createDataFileOpener(
     {
       locate: async (input) =>
@@ -212,7 +211,7 @@ test('handles fingerprint conflicts, workspace choices, >64MiB fallback, and loc
   opener2.dispose()
 
   // 3. Oversized file (>64 MiB) still loads sidebar files and shows too-large banner without crashing.
-  const s3 = makeTarget('zh')
+  const s3 = makeTarget()
   const opener3 = createDataFileOpener(
     {
       locate: async () => ({ root: '/demo', matches: [], truncated: false }),
@@ -228,7 +227,7 @@ test('handles fingerprint conflicts, workspace choices, >64MiB fallback, and loc
   opener3.dispose()
 
   // 4. Locate timeout renders error banner with working Retry.
-  const s4 = makeTarget('zh')
+  const s4 = makeTarget()
   let attempts = 0
   const opener4 = createDataFileOpener(
     {
@@ -255,7 +254,7 @@ test('handles fingerprint conflicts, workspace choices, >64MiB fallback, and loc
 })
 
 test('disk reload re-runs query cleanly while preserving user-customized SQL', async () => {
-  const state = makeTarget('zh')
+  const state = makeTarget()
   const opener = createDataFileOpener(
     {
       locate: async () => ({ root: '/demo', workspaceId: 'ws-1', matches: ['data/sales.parquet'], truncated: false }),
@@ -279,7 +278,7 @@ test('disk reload re-runs query cleanly while preserving user-customized SQL', a
 })
 
 test('automatically stages file bytes and runs immediately when file is outside local workspaces or on a remote host', async () => {
-  const state = makeTarget('zh')
+  const state = makeTarget()
   const stagedCalls: { size: number; ext?: string }[] = []
   const opener = createDataFileOpener(
     {
@@ -304,6 +303,6 @@ test('automatically stages file bytes and runs immediately when file is outside 
   assert.equal(state.activeFile?.path, 'data.parquet')
   assert.match(state.sql, /read_parquet\('data\.parquet'\)/)
   assert.equal(state.runs.length, 1)
-  assert.match(state.notices[0] ?? '', /已直接加载当前文件内容/)
+  assert.match(state.notices[0] ?? '', /Loaded file contents directly/)
   opener.dispose()
 })

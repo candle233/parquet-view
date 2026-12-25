@@ -377,7 +377,7 @@ const REMOTE_SQLITE_PY = [
   '      tot = int(r[0] or 0); nn = int(r[1] or 0)',
   '      pct = f"{((tot-nn)/tot*100):.2f}%" if tot > 0 else "0.00%"',
   '      rows.append([c, types[i], cell(r[3]), cell(r[4]), cell(r[2]), None if r[5] is None else round(float(r[5]), 4), tot, pct])',
-  '    print(json.dumps({"title":"统计摘要","columns":["column_name","column_type","min","max","approx_unique","avg","count","null_percentage"],"rows":rows}))',
+  '    print(json.dumps({"title":"Summary Statistics","columns":["column_name","column_type","min","max","approx_unique","avg","count","null_percentage"],"rows":rows}))',
   '  elif op == "export":',
   '    import csv',
   '    q = req["query"]; out_path = req["outPath"]; fmt = req["format"]; cols = req["columns"]',
@@ -484,8 +484,8 @@ export class SshEngine implements SqlEngine {
       const label = this.target.environment ?? this.target.host
       throw new EngineError(
         'engine',
-        `未在远端服务器 ${label} 上找到 duckdb 可执行文件。`,
-        `请在该服务器安装 DuckDB CLI，或在“引擎”/设置中填写其绝对路径。已查找：${whereItLooked()}。`
+        `Could not find a duckdb executable on remote server ${label}.`,
+        `Install the DuckDB CLI on that server, or enter its absolute path via Engine / Settings. Searched: ${whereItLooked()}.`
       )
     }
     this.foundDuckdb = found
@@ -743,10 +743,10 @@ export class SshEngine implements SqlEngine {
     const sumSql = `SUMMARIZE SELECT * FROM (${stored.query}) AS "__dw_sum"`
     const shape = parseRows(await this.askDuck(owner, this.target.path, `${stored.prefix}\n${ROWS_MODE}\nSELECT ${rowObjectOf(['#1'])} FROM (DESCRIBE ${sumSql}) AS "__dw_shape";`))
     const names = shape.map(({ row }) => String(row[0] ?? ''))
-    if (names.length === 0) return { title: '统计摘要', columns: [], rows: [] }
+    if (names.length === 0) return { title: 'Summary Statistics', columns: [], rows: [] }
     const refs = names.map((_n, at) => `#${String(at + 1)}`)
     const printed = parseRows(await this.askDuck(owner, this.target.path, `${stored.prefix}\n${ROWS_MODE}\nSELECT ${rowObjectOf(refs)} FROM (${sumSql}) AS "__dw_src" LIMIT 5000;`))
-    return { title: '统计摘要', columns: names, rows: printed.map(({ row }) => row.map(cellOf)) }
+    return { title: 'Summary Statistics', columns: names, rows: printed.map(({ row }) => row.map(cellOf)) }
   }
 
   async inspect(owner: string, cwd: string, file: string): Promise<{ schema: InspectTable; metadata: InspectTable[] }> {
@@ -801,7 +801,7 @@ export class SshEngine implements SqlEngine {
     }
     if (stored.kind === 'sqlite') {
       if (target.format === 'parquet') {
-        throw new EngineError('bad-request', '远端 SQLite 导出支持 CSV 和 NDJSON。')
+        throw new EngineError('bad-request', 'Remote SQLite export supports CSV and NDJSON only.')
       }
       return this.askRemoteSqlite<{ bytes: number }>(owner, this.target.path, {
         op: 'export',

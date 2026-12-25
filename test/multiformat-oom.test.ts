@@ -183,7 +183,7 @@ test('end-to-end multi-format viewing, 100k-row Parquet LIMIT batch paging, filt
     assert.equal(desc[0].nullable, 'YES')
 
     const stats = await duck.summarize(OWNER, 'big1')
-    assert.equal(stats.title, '统计摘要')
+    assert.equal(stats.title, 'Summary Statistics')
     assert.equal(stats.rows.length, 3)
     assert.ok(stats.columns.includes('null_percentage'))
 

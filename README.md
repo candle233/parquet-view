@@ -75,7 +75,7 @@ once that hole is filled.
   `/opt/duckdb` and `/snap/bin`, taking the first that answers `--version`. That matters because a
   terminal Orca opens does not always read the startup files an interactive shell does.
 - **One setting, many machines.** That setting is one value for the whole plugin, so it cannot answer
-  for three servers at once. Where they differ, give a machine its own path instead: the **引擎**
+  for three servers at once. Where they differ, give a machine its own path instead: the **Engine**
   button in the toolbar shows which engine this workspace's queries go to, and takes a DuckDB path
   for *that machine only*, kept by host in the plugin's own storage. A machine with no path of its
   own falls back to the setting, and an empty box means "look for it there". The local machine is
@@ -101,7 +101,6 @@ once that hole is filled.
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `language` | `auto` | UI language (`auto` follows Orca, `zh`, or `en`; can also be toggled in the toolbar) |
 | `autoLimit` | on | Adds a LIMIT to a query that has none |
 | `defaultLimit` | 1000 | Rows kept when one is added |
 | `pageSize` | 100 | Rows per page |

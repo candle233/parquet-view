@@ -740,16 +740,16 @@ export class Workbench {
   private async describe(input: DescribeInput, ctx: PanelRequestContext): Promise<DescribeOutput> {
     const owner = this.callerKey(ctx.panel)
     const run = this.runs.get(input?.runId)
-    if (run && run.owner !== owner) return { columns: [], unavailable: '这个结果属于另一个编辑器标签页。' }
-    if (!run) return { columns: [], unavailable: '这个结果已不可用，请重新运行查询。' }
-    if (run.state === 'running') return { columns: [], unavailable: '查询还在运行。' }
-    if (run.outcome?.statements !== 'captured') return { columns: [], unavailable: '这条语句不返回行，因此没有列。' }
+    if (run && run.owner !== owner) return { columns: [], unavailable: 'This result belongs to another editor tab.' }
+    if (!run) return { columns: [], unavailable: 'This result is no longer available. Run the query again.' }
+    if (run.state === 'running') return { columns: [], unavailable: 'The query is still running.' }
+    if (run.outcome?.statements !== 'captured') return { columns: [], unavailable: 'This statement returns no rows, so it has no columns.' }
     try {
       return { columns: await this.engineOf(run).describe(owner, run.id) }
     } catch (error) {
       if (error instanceof EngineError && (error.code === 'unknown-run' || error.code === 'engine-exited')) {
         this.runs.delete(run.id)
-        return { columns: [], unavailable: '这个结果已不可用，请重新运行查询。' }
+        return { columns: [], unavailable: 'This result is no longer available. Run the query again.' }
       }
       throw error
     }
@@ -757,21 +757,21 @@ export class Workbench {
 
   /** Basic per-column statistics (`SUMMARIZE`) for a finished result. */
   private async summarize(input: SummarizeInput, ctx: PanelRequestContext): Promise<SummarizeOutput> {
-    const empty = { title: '统计摘要', columns: [], rows: [] }
+    const empty = { title: 'Summary Statistics', columns: [], rows: [] }
     const owner = this.callerKey(ctx.panel)
     const run = this.runs.get(input?.runId)
-    if (run && run.owner !== owner) return { table: empty, unavailable: '这个结果属于另一个编辑器标签页。' }
-    if (!run) return { table: empty, unavailable: '这个结果已不可用，请重新运行查询。' }
-    if (run.state === 'running') return { table: empty, unavailable: '查询还在运行。' }
-    if (run.outcome?.statements !== 'captured') return { table: empty, unavailable: '这条语句不返回行，因此没有统计信息。' }
+    if (run && run.owner !== owner) return { table: empty, unavailable: 'This result belongs to another editor tab.' }
+    if (!run) return { table: empty, unavailable: 'This result is no longer available. Run the query again.' }
+    if (run.state === 'running') return { table: empty, unavailable: 'The query is still running.' }
+    if (run.outcome?.statements !== 'captured') return { table: empty, unavailable: 'This statement returns no rows, so it has no statistics.' }
     const engine = this.engineOf(run)
-    if (!engine.summarize) return { table: empty, unavailable: '当前引擎暂不支持统计摘要。' }
+    if (!engine.summarize) return { table: empty, unavailable: 'The current engine does not support summary statistics yet.' }
     try {
       return { table: await engine.summarize(owner, run.id) }
     } catch (error) {
       if (error instanceof EngineError && (error.code === 'unknown-run' || error.code === 'engine-exited')) {
         this.runs.delete(run.id)
-        return { table: empty, unavailable: '这个结果已不可用，请重新运行查询。' }
+        return { table: empty, unavailable: 'This result is no longer available. Run the query again.' }
       }
       return { table: empty, unavailable: error instanceof Error ? error.message : String(error) }
     }
@@ -1087,12 +1087,12 @@ export class Workbench {
   private async remoteEngineState(input: RemoteEngineInput): Promise<RemoteEngineOutput> {
     const workspaceId = input?.workspaceId ?? null
     if (typeof workspaceId !== 'string') {
-      return { engine: '', from: 'found', unavailable: '这个文件不在任何工作区里。' }
+      return { engine: '', from: 'found', unavailable: 'This file is not in any workspace.' }
     }
     const place = await this.place(workspaceId)
-    if (place.root === null) return { engine: '', from: 'found', unavailable: 'Orca 不再列出这个工作区。' }
+    if (place.root === null) return { engine: '', from: 'found', unavailable: 'Orca no longer lists this workspace.' }
     const remote = place.remote
-    if (remote === undefined) return { engine: '', from: 'found', unavailable: '这个工作区在本机上，查询用本机的引擎。' }
+    if (remote === undefined) return { engine: '', from: 'found', unavailable: 'This workspace is on this computer and uses the local engine.' }
     const own = this.remoteChoices === undefined ? null : await this.remoteChoices.engineFor(remote.hostId)
     const { remoteCliPath } = readSettings(await this.orca!.settings.get())
     // What the plugin would use: the machine's own choice, then the setting, then looking for it.
@@ -1111,7 +1111,7 @@ export class Workbench {
     const engine = String(input.engine ?? '')
     if (engine.trim() !== '' && !engine.trim().startsWith('/')) {
       // The path is read by that machine, so it has to be a path there.
-      throw refusal('invalid_params', '填那台机器上的绝对路径，例如 /usr/local/bin/duckdb；留空表示自动查找。')
+      throw refusal('invalid_params', 'Enter an absolute path on that machine, e.g. /usr/local/bin/duckdb; leave empty to auto-detect.')
     }
     await this.remoteChoices.remember(remote.hostId, engine)
     // A machine's engine changes, so the engine built for its workspace is rebuilt on the next run.
@@ -1135,10 +1135,10 @@ export class Workbench {
   /** Saves a custom remote server + directory profile and returns its virtual workspace id. */
   private async saveSshProfile(input: SaveSshProfileInput): Promise<{ profile: SshProfile; workspaceId: string }> {
     if (!input || typeof input.host !== 'string' || input.host.trim() === '') {
-      throw refusal('invalid_params', '请填写服务器地址或 IP（例如 192.0.2.10）。')
+      throw refusal('invalid_params', 'Enter a server host or IP (e.g. 192.0.2.10).')
     }
     if (typeof input.path !== 'string' || input.path.trim() === '') {
-      throw refusal('invalid_params', '请填写远端目录路径（例如 /data/lake 或 ~）。')
+      throw refusal('invalid_params', 'Enter a remote directory path (e.g. /data/lake or ~).')
     }
     const profile: SshProfile = this.sshProfiles
       ? await this.sshProfiles.save(input)
@@ -1175,7 +1175,7 @@ export class Workbench {
     }
     if (run.exportRemote === true) {
       // The file is on the other machine, which this worker cannot open.
-      throw refusal('invalid_params', `这个结果在远端机器上，已写入 ${run.exportPath}；请在那边取用这个文件。`)
+      throw refusal('invalid_params', `This result was written on the remote machine to ${run.exportPath}; retrieve it there.`)
     }
     const file = run.exportPath
     const offset = input?.offset

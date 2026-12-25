@@ -29,7 +29,7 @@ async function makeSqliteFixture(rowCount = 2500): Promise<{ dir: string; file: 
   `)
   const insert = db.prepare('INSERT INTO orders (id, region, amount, note, payload) VALUES (?, ?, ?, ?, ?)')
   db.exec('BEGIN')
-  const regions = ['华东', '华北', '华南', '西南']
+  const regions = ['East', 'North', 'South', 'West']
   for (let i = 1; i <= rowCount; i++) {
     const region = regions[i % regions.length]
     const amount = i % 10 === 0 ? null : i * 1.5
@@ -97,14 +97,14 @@ test('SQLite enforces autoLimit, safetyLimit, batch offset, LIMIT/OFFSET paging,
     budgetBytes: 900 * 1024,
     dateTimeFormat: 'ISO8601',
     filters: [
-      { column: 'region', op: 'eq', value: '华东' },
+      { column: 'region', op: 'eq', value: 'East' },
       { column: 'amount', op: 'is_not_null' },
       { column: 'amount', op: 'gte', value: '200' }
     ],
     sort: [{ column: 'id', direction: 'desc' }]
   })
   assert.ok(filtered.rowCount > 0 && filtered.rowCount < 200)
-  assert.equal(filtered.rows[0][2], '华东')
+  assert.equal(filtered.rows[0][2], 'East')
   assert.ok(Number(filtered.rows[0][3]) >= 200)
 
   // 3. Batch offset walks past the first 200 rows cleanly.

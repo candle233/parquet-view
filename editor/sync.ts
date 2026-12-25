@@ -11,7 +11,7 @@ export function mergeText(base: string, outside: string, mine: string): string {
 }
 
 /** The only code that talks to Orca's document: sends edits, keeps unsaved typing, merges
- *  outside writes. Resolves once the theme, the locale and the first document are in. */
+ *  outside writes. Resolves once the theme and the first document are in. */
 export function start() {
   const document = orca.document
   if (!document) {

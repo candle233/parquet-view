@@ -202,7 +202,7 @@ export class QueryClient {
       const requestTimeoutMs = Math.min(this.filesTimeoutMs, 30_000)
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
-          reject(new Error(`列举数据文件超时（超过 ${Math.round(this.filesTimeoutMs / 1000)} 秒），请检查目录规模或网络连接后重试。`))
+          reject(new Error(`Listing data files timed out (over ${Math.round(this.filesTimeoutMs / 1000)}s). Check directory size or network connection and retry.`))
         }, this.filesTimeoutMs)
         ;(timer as { unref?: () => void }).unref?.()
       })
@@ -231,7 +231,7 @@ export class QueryClient {
             files: [],
             filesTruncated: false,
             filesNote: null,
-            filesError: failure ?? '无法列出数据文件。',
+            filesError: failure ?? 'Could not list data files.',
             choices: [],
             filesLoading: false
           })
@@ -418,7 +418,7 @@ export class QueryClient {
       const answer = await this.deps.request('workbench.summarize', { runId })
       this.set({ stats: { table: answer.table, unavailable: answer.unavailable ?? null } })
     } catch (error) {
-      this.set({ stats: { table: { title: '统计摘要', columns: [], rows: [] }, unavailable: messageOf(error) } })
+      this.set({ stats: { table: { title: 'Summary Statistics', columns: [], rows: [] }, unavailable: messageOf(error) } })
     }
   }
 

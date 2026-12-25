@@ -187,7 +187,7 @@ export function pageRow(stored: { query: string; columns: string[]; types: strin
   const expressions = pageProjection(
     stored.columns.map((name, at) => ({ name, type: stored.types[at] })),
     {
-      // `#1`, `#2`, 鈥? a result may name a column twice, and a name cannot tell the two apart.
+      // `#1`, `#2`, — a result may name a column twice, and a name cannot tell the two apart.
       reference: (_name, at) => `#${String(at + 1)}`,
       // Read by position, so nothing needs a name; a repeated one would only rename itself.
       alias: () => null
@@ -468,10 +468,10 @@ export class CliEngine implements SqlEngine {
     const sumSql = `SUMMARIZE SELECT * FROM (${stored.query}) AS "__dw_sum"`
     const shape = parseRows(await this.ask(owner, folder, `${stored.prefix}\n${ROWS_MODE}\nSELECT ${rowObjectOf(['#1'])} FROM (DESCRIBE ${sumSql}) AS "__dw_shape";`))
     const names = shape.map(({ row }) => String(row[0] ?? ''))
-    if (names.length === 0) return { title: '统计摘要', columns: [], rows: [] }
+    if (names.length === 0) return { title: 'Summary Statistics', columns: [], rows: [] }
     const refs = names.map((_n, at) => `#${String(at + 1)}`)
     const printed = parseRows(await this.ask(owner, folder, `${stored.prefix}\n${ROWS_MODE}\nSELECT ${rowObjectOf(refs)} FROM (${sumSql}) AS "__dw_src" LIMIT 5000;`))
-    return { title: '统计摘要', columns: names, rows: printed.map(({ row }) => row.map(cellOf)) }
+    return { title: 'Summary Statistics', columns: names, rows: printed.map(({ row }) => row.map(cellOf)) }
   }
 
   async exportRun(owner: string, runId: string, target: ExportTarget): Promise<{ bytes: number }> {

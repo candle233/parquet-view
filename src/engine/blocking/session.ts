@@ -432,7 +432,7 @@ export class DuckSession {
       const columns = stored.columns.map((column) =>
         column.internal === column.name ? quoteIdent(column.internal) : `${quoteIdent(column.internal)} AS ${quoteIdent(column.name)}`
       )
-      const table = this.table('统计摘要', `SUMMARIZE SELECT ${columns.join(', ')} FROM ${stored.table}`, 5000)
+      const table = this.table('Summary Statistics', `SUMMARIZE SELECT ${columns.join(', ')} FROM ${stored.table}`, 5000)
       return { op: 'summarize' as const, table }
     })
   }
@@ -449,8 +449,8 @@ export class DuckSession {
           const msg = error instanceof Error ? error.message : String(error)
           throw new SessionFailure(
             'engine',
-            `无法在内置 WASM 引擎中直接打开 DuckDB 数据库文件 ${file}：${msg}`,
-            '请在插件设置中配置本地 DuckDB CLI 路径并切换引擎为 DuckDB CLI（或在 SSH 远端主机上查询），即可完整查看和查询 .duckdb 文件。'
+            `Cannot open DuckDB database file ${file} directly in the built-in WASM engine: ${msg}`,
+            'Set the local DuckDB CLI path in plugin settings and switch the engine to DuckDB CLI (or query on an SSH remote host) to inspect and query .duckdb files in full.'
           )
         }
         try {

@@ -59,7 +59,7 @@ export class OrcaTerminals implements RemoteTerminals {
       handle.unref?.()
     })
     const { terminalId } = await Promise.race([
-      this.orca.host.call('terminal.create', { workspaceId, title: '数据工作台' }),
+      this.orca.host.call('terminal.create', { workspaceId, title: 'Data Workbench' }),
       timer
     ])
     this.options.log?.(`opened terminal ${terminalId} for the workspace on the other machine`)

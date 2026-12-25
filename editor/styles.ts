@@ -125,12 +125,6 @@ html.dw-frame.dark { color-scheme: dark; }
 .dw-status { flex: 1 1 8rem; min-width: 6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--orca-muted-foreground); font-size: 12px; }
 .dw-status.dw-busy { color: var(--orca-foreground); }
 .dw-status.dw-bad { color: var(--orca-destructive); }
-.dw-lang-switch { display: inline-flex; align-items: center; margin-left: auto; border: 1px solid var(--orca-border); border-radius: var(--orca-radius); overflow: hidden; background: var(--orca-background); }
-.dw-lang-opt { padding: 1px 6px; border: 0; background: transparent; color: var(--orca-muted-foreground); font-size: 11px; line-height: 1.4; cursor: pointer; white-space: nowrap; }
-.dw-lang-opt + .dw-lang-opt { border-left: 1px solid var(--orca-border); }
-.dw-lang-opt:hover { color: var(--orca-foreground); background: var(--orca-muted); }
-.dw-lang-opt.dw-lang-active { background: var(--orca-accent); color: var(--orca-accent-foreground); font-weight: 600; }
-.dw-lang-opt:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: -2px; }
 .dw-editor { position: relative; flex: 0 0 38%; min-height: 3.5rem; min-width: 0; overflow: hidden; }
 .dw-editor .ace_editor { position: absolute; inset: 0; }
 .dw-editor .ace_scrollbar { scrollbar-width: thin; scrollbar-color: var(--orca-border) transparent; }

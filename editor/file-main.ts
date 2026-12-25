@@ -3,7 +3,7 @@
 // locates the file by byte fingerprint, pre-fills an auto-limited query, and runs it immediately.
 import type { DataFile } from '../src/protocol'
 import { createDataFileOpener, queryFor, type DataFileOpenerHost } from './file-opener'
-import { messages, resolveLocale } from './i18n'
+import { messages } from './i18n'
 import { startBytes } from './sync'
 import { mountWorkbench, prepareWorkbenchDocument } from './workbench-frame'
 
@@ -53,7 +53,7 @@ async function boot(): Promise<void> {
     initialSql: '',
     readOnly: false,
     saveSql: async (sql) => {
-      const m = messages(wb.getLocale())
+      const m = messages()
       if (!orca.files) {
         wb.view.notice(m.noticeNoSaveDialog)
         return
@@ -95,7 +95,6 @@ async function boot(): Promise<void> {
   const opener = createDataFileOpener(
     host,
     {
-      getLocale: () => wb.getLocale(),
       getSql: () => wb.getSql(),
       setSql: (sql) => wb.setSql(sql),
       setWorkspace: (id) => wb.setWorkspaceId(id),
@@ -128,7 +127,6 @@ async function boot(): Promise<void> {
 boot().catch((error: unknown) => {
   const box = document.createElement('pre')
   box.style.cssText = 'margin:0;padding:12px;font:12px/1.5 monospace;color:var(--orca-destructive,#b00)'
-  const fallbackLocale = resolveLocale('auto', typeof orca !== 'undefined' ? orca.locale : undefined)
-  box.textContent = messages(fallbackLocale).bootErrorFile(messageOf(error))
+  box.textContent = messages().bootErrorFile(messageOf(error))
   document.body.replaceChildren(box)
 })

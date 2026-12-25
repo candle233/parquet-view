@@ -24,7 +24,6 @@ test('a JSON string that is just a scalar is left alone', () => {
   assert.equal(cellDetail({ name: 'j', type: 'JSON' }, '42').formatted, false)
 })
 
-test('localizes character count in detail title for zh and en', () => {
-  assert.equal(cellDetail({ name: 'note', type: 'VARCHAR' }, 'hello', 'zh').title, 'note · VARCHAR · 5 个字符')
-  assert.equal(cellDetail({ name: 'note', type: 'VARCHAR' }, 'hello', 'en').title, 'note · VARCHAR · 5 characters')
+test('shows the character count in the detail title', () => {
+  assert.equal(cellDetail({ name: 'note', type: 'VARCHAR' }, 'hello').title, 'note · VARCHAR · 5 characters')
 })

@@ -16,7 +16,7 @@ import {
 const target = (nonce = 'abc123') => ({ nonce, cwd: '/srv/lake', engine: 'duckdb' })
 
 test('no typed line holds a real newline, whatever the script does', () => {
-  for (const script of ['SELECT 1;\nSELECT 2;', 'a\r\nb', '\n\n', "x';\nrm -rf /; '", '中文\n-- 注释']) {
+  for (const script of ['SELECT 1;\nSELECT 2;', 'a\r\nb', '\n\n', "x';\nrm -rf /; '", 'café\n-- comment']) {
     for (const line of scriptLines(target(), script)) assert.equal(line.includes('\n'), false, JSON.stringify(script))
     assert.equal(runLine(target()).includes('\n'), false)
   }
@@ -134,7 +134,7 @@ test('the standard error is read as its own stream, with its own numbers', () =>
 })
 
 test('a nonce is letters and digits, so it is a shell word and a marker as it is', () => {
-  for (const seed of ['run-1', 'a/b:c', "x'y", '中文']) {
+  for (const seed of ['run-1', 'a/b:c', "x'y", 'café']) {
     const nonce = nonceFor(seed)
     assert.match(nonce, /^[A-Za-z0-9]+$/, nonce)
     assert.ok(nonce.length >= 8, nonce)

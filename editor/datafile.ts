@@ -2,7 +2,7 @@
 // the workspace file of the same size and ends. This file holds what such a file means, without a
 // DOM, so it can be tested in Node; editor/file-opener.ts and editor/view.ts draw it.
 
-import { messages, type Locale } from './i18n'
+import { messages } from './i18n'
 
 /** How big a file may be before a query document is the better way to read it. */
 export const MAX_DIRECT_BYTES = 64 * 1024 * 1024
@@ -28,10 +28,9 @@ export function formatBytes(bytes: number): string {
 /** Why the workspace cannot even be searched, when that is why. */
 export function unlocated(
   reason: 'no-workspace' | 'remote-workspace' | 'unknown-workspace' | string | undefined,
-  bytes: number,
-  locale: Locale = 'zh'
+  bytes: number
 ): Unlocated | null {
-  const m = messages(locale)
+  const m = messages()
   if (reason === 'no-workspace') {
     return {
       title: m.unlocatedNoWorkspaceTitle,
@@ -64,8 +63,8 @@ export function unlocated(
 }
 
 /** What the editor says when the search found nothing. */
-export function notFound(bytes: number, truncated: boolean, locale: Locale = 'zh'): Unlocated {
-  const m = messages(locale)
+export function notFound(bytes: number, truncated: boolean): Unlocated {
+  const m = messages()
   const size = formatBytes(bytes)
   return {
     title: m.notFoundTitle,

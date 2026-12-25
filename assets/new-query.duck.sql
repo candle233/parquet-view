@@ -1,6 +1,6 @@
--- 数据工作台：用 DuckDB SQL 查询本工作区的数据文件。
--- 相对路径从工作区根目录开始。
--- Ctrl/Cmd+Enter 运行整个查询，或只运行你选中的部分。
+-- Data Workbench: query data files in this workspace with DuckDB SQL.
+-- Relative paths resolve from the workspace root.
+-- Ctrl/Cmd+Enter runs the whole query, or only the selected part.
 
 -- SELECT * FROM 'data/sales.parquet' LIMIT 100;
 

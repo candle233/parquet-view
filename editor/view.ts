@@ -19,7 +19,7 @@ import type { CellDetail } from './detail'
 import { cellDetail } from './detail'
 import { emptyLocateAnswer, type DataFileBanner } from './file-opener'
 import { cellText, formatBytes, formatCount, formatMs, isNumericType, kindLabel, workspaceChoiceLabel } from './format'
-import { localizeInspectTitle, localizeSshLabel, localizeWorkerMessage, messages, type Locale } from './i18n'
+import { messages } from './i18n'
 import { buildTree, filterFiles, visibleRows } from './tree'
 
 export type PageExportFormat = 'csv' | 'json' | 'tsv'
@@ -81,18 +81,12 @@ export interface ViewActions {
   backToLocal(): void
   /** Saves the current SQL as a standalone .duck.sql file (shown when opened directly on a data file). */
   saveSql?(): void
-  /** Persists a UI language change triggered from the toolbar toggle. */
-  setLanguage?(locale: Locale): void
 }
 
 export interface View {
   readonly root: HTMLElement
   /** Where the SQL editor draws itself. */
   readonly editorHost: HTMLElement
-  /** Current UI locale. */
-  readonly locale: Locale
-  /** Updates the UI language live without losing query or result state. */
-  setLocale(locale: Locale): void
   render(snapshot: Snapshot): void
   /** Shows one sentence about what the editor just did, without touching the run's state. */
   notice(message: string): void
@@ -132,8 +126,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
 const target = (event: Event, selector: string): HTMLElement | null =>
   (event.target as Element | null)?.closest<HTMLElement>(selector) ?? null
 
-export function createView(actions: ViewActions, options: { pageSize: number; locale?: Locale }): View {
-  let locale: Locale = options.locale ?? 'zh'
+export function createView(actions: ViewActions, options: { pageSize: number }): View {
 
   const root = el('div', 'dw')
   root.innerHTML = `
@@ -163,10 +156,6 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
         <button class="dw-btn dw-file-info dw-hidden" data-act="inspect-active"></button>
         <button class="dw-btn dw-engine dw-hidden" data-act="engine"></button>
         <span class="dw-status" aria-live="polite"></span>
-        <div class="dw-lang-switch" role="group">
-          <button type="button" class="dw-lang-opt" data-act="set-lang" data-lang="zh">中</button>
-          <button type="button" class="dw-lang-opt" data-act="set-lang" data-lang="en">EN</button>
-        </div>
       </div>
       <div class="dw-toolbar dw-toolbar-second">
         <input class="dw-search" type="search" spellcheck="false">
@@ -309,8 +298,8 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
   saveSqlButton.classList.toggle('dw-hidden', actions.saveSql === undefined)
   const fileInfoButton = part<HTMLButtonElement>('.dw-file-info')
 
-  const applyStaticLocale = (): void => {
-    const m = messages(locale)
+  const applyStaticLabels = (): void => {
+    const m = messages()
 
     // Sidebar
     part<HTMLElement>('.dw-side-title').textContent = m.dataFiles
@@ -344,17 +333,6 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     saveSqlButton.title = m.saveSqlTitle
     fileInfoButton.textContent = m.fileInfoBtn
     fileInfoButton.title = m.fileInfoTitle
-
-    const langSwitch = part<HTMLElement>('.dw-lang-switch')
-    langSwitch.setAttribute('aria-label', m.langSwitchAria)
-    const zhBtn = part<HTMLButtonElement>('[data-lang="zh"]', langSwitch)
-    const enBtn = part<HTMLButtonElement>('[data-lang="en"]', langSwitch)
-    zhBtn.title = m.langZhTitle
-    enBtn.title = m.langEnTitle
-    zhBtn.classList.toggle('dw-lang-active', locale === 'zh')
-    enBtn.classList.toggle('dw-lang-active', locale === 'en')
-    zhBtn.setAttribute('aria-pressed', String(locale === 'zh'))
-    enBtn.setAttribute('aria-pressed', String(locale === 'en'))
 
     // Toolbar row 2
     const searchInput = part<HTMLInputElement>('.dw-search')
@@ -433,10 +411,9 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     part<HTMLButtonElement>('.dw-ssh-close', sshDialog).textContent = m.close
 
     if (sshBannerLabel !== null) {
-      const localized = localizeSshLabel(sshBannerLabel, locale)
       const text = part<HTMLElement>('.dw-ssh-badge-text')
-      text.textContent = `${m.remoteBadgePrefix}: ${localized}`
-      text.title = localized
+      text.textContent = `${m.remoteBadgePrefix}: ${sshBannerLabel}`
+      text.title = sshBannerLabel
     }
   }
 
@@ -444,9 +421,9 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     nodes.flatMap((node) => (node.kind === 'folder' ? [node.path, ...folderPaths(node.children)] : []))
 
   const renderTree = (snapshot: Snapshot): void => {
-    const m = messages(locale)
+    const m = messages()
     const files = filterFiles(snapshot.files, filterText)
-    const key = `${locale}|${activeFile?.path ?? ''}|${snapshot.root ?? ''}|${snapshot.filesLoading ? '1' : '0'}|${snapshot.files.length}|${filterText}`
+    const key = `${activeFile?.path ?? ''}|${snapshot.root ?? ''}|${snapshot.filesLoading ? '1' : '0'}|${snapshot.files.length}|${filterText}`
     if (snapshot.files !== listed) {
       // A new listing: open what keeps the tree readable.
       listed = snapshot.files
@@ -491,7 +468,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
   }
 
   const renderSideNote = (snapshot: Snapshot): void => {
-    const m = messages(locale)
+    const m = messages()
     const note = sideNote
     note.classList.remove('dw-warn')
     note.replaceChildren()
@@ -513,7 +490,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     if (snapshot.filesLoading) note.textContent = m.listingFiles
     else if (snapshot.filesError) {
       note.classList.add('dw-warn')
-      note.append(el('div', undefined, m.listFilesFailed(localizeWorkerMessage(snapshot.filesError, locale))))
+      note.append(el('div', undefined, m.listFilesFailed(snapshot.filesError)))
       const retryWrap = el('div', 'dw-choice-list')
       const retryBtn = el('button', 'dw-btn dw-choice', m.retry)
       retryBtn.dataset.act = 'refresh'
@@ -528,7 +505,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
   }
 
   const renderStatus = (snapshot: Snapshot): void => {
-    const m = messages(locale)
+    const m = messages()
     const running = snapshot.phase === 'running'
     runButton.disabled = running
     cancelButton.classList.toggle('dw-hidden', !running)
@@ -614,7 +591,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
 
   /** A header click sorts by the column; the grid shows which way. */
   const gridOf = (data: PageOutput, sort: Snapshot['page']['sort']): HTMLTableElement => {
-    const m = messages(locale)
+    const m = messages()
     const table = el('table', 'dw-grid')
     const head = el('tr')
     head.append(el('th', 'dw-rownum', ''))
@@ -655,7 +632,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
 
   /** A file's schema and metadata, as tables of text, with a way back to the result. */
   const renderInspect = (file: DataFile, answer: InspectOutput | null): void => {
-    const m = messages(locale)
+    const m = messages()
     const head = el('div', 'dw-callout')
     head.append(el('span', undefined, `${file.path} · ${kindLabel(file.kind)} · ${formatBytes(file.size)}`))
     const back = el('button', 'dw-btn', m.backToResult)
@@ -676,7 +653,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     const wrap = el('div', 'dw-inspect')
     const table = (data: { title: string; columns: string[]; rows: Cell[][]; more?: number }): void => {
       const section = el('section', 'dw-inspect-part')
-      section.append(el('h2', 'dw-inspect-title', localizeInspectTitle(data.title, locale)))
+      section.append(el('h2', 'dw-inspect-title', data.title))
       const grid = el('table', 'dw-grid')
       const row = el('tr')
       for (const name of data.columns) row.append(el('th', undefined, name))
@@ -703,7 +680,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
 
   /** Contextual banner shown when directly opening a data file needs locating, disambiguation, or fallback. */
   const renderBanner = (activeBanner: DataFileBanner): void => {
-    const m = messages(locale)
+    const m = messages()
     const box = el('div', activeBanner.kind === 'error' ? 'dw-banner dw-banner-error' : 'dw-banner')
     if (activeBanner.kind === 'searching') {
       box.append(el('div', 'dw-banner-title', m.fileSearchingTitle), el('p', 'dw-banner-body', m.fileSearchingBody))
@@ -714,7 +691,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
         el('p', 'dw-banner-hint', m.fileTooLargeHint)
       )
     } else if (activeBanner.kind === 'unlocated') {
-      const problem = emptyLocateAnswer(activeBanner.bytes, activeBanner.located, locale)
+      const problem = emptyLocateAnswer(activeBanner.bytes, activeBanner.located)
       box.append(
         el('div', 'dw-banner-title', problem.title),
         el('p', 'dw-banner-body', problem.body),
@@ -746,7 +723,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     } else {
       box.append(
         el('div', 'dw-banner-title', m.fileUnreadableTitle),
-        el('pre', 'dw-error-message', localizeWorkerMessage(activeBanner.message, locale))
+        el('pre', 'dw-error-message', activeBanner.message)
       )
       const list = el('div', 'dw-choice-list')
       const retryBtn = el('button', 'dw-btn', m.retry)
@@ -760,10 +737,9 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
   // Built again only when what it shows changed, so a box the person is typing in keeps its place.
   let resultKey = ''
   const renderResult = (snapshot: Snapshot): void => {
-    const m = messages(locale)
+    const m = messages()
     const shown = snapshot.page
     const key = [
-      locale,
       banner ? `banner:${banner.kind}:${banner.kind === 'error' ? banner.message : ''}` : '',
       snapshot.phase,
       snapshot.runId,
@@ -819,7 +795,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
         return
       }
       if (snapshot.schema.unavailable) {
-        say(localizeWorkerMessage(snapshot.schema.unavailable, locale))
+        say(snapshot.schema.unavailable)
         return
       }
       const grid = el('table', 'dw-grid')
@@ -864,7 +840,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
         return
       }
       if (snapshot.stats.unavailable) {
-        say(localizeWorkerMessage(snapshot.stats.unavailable, locale))
+        say(snapshot.stats.unavailable)
         return
       }
       const statsTable = snapshot.stats.table
@@ -982,7 +958,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
       pager.append(el('label', undefined, m.rowsPerPageLabel), size)
       const rows = m.pagerRowsRange(formatCount(offset + 1), formatCount(offset + data.returned), formatCount(data.rowCount))
       const info = shown.moreError
-        ? m.pagerMoreError(localizeWorkerMessage(shown.moreError, locale))
+        ? m.pagerMoreError(shown.moreError)
         : m.pagerSummary(rows, data.columns.length, data.page, data.pageCount)
       pager.append(el('span', 'dw-pager-info', info))
       result.append(pager)
@@ -990,7 +966,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     }
     if (shown.status === 'unavailable') {
       const callout = el('div', 'dw-callout')
-      callout.append(el('span', undefined, localizeWorkerMessage(shown.note ?? '', locale)))
+      callout.append(el('span', undefined, shown.note ?? ''))
       const again = el('button', 'dw-btn', m.runAgain)
       again.dataset.act = 'run'
       callout.append(again)
@@ -998,19 +974,19 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
       return
     }
     if (shown.status === 'loading') say(m.loadingPage(shown.page))
-    else if (shown.status === 'failed') message(m.pageLoadFailedTitle, localizeWorkerMessage(shown.error ?? m.unknownError, locale))
+    else if (shown.status === 'failed') message(m.pageLoadFailedTitle, shown.error ?? m.unknownError)
     else if (snapshot.result.rowCount === 0) say(m.noRowsReturned)
     else say(m.statementExecutedNoRows)
   }
 
   const renderEnginePopup = (state: RemoteEngineOutput, focus: boolean): void => {
-    const m = messages(locale)
+    const m = messages()
     const dialog = part<HTMLElement>('.dw-engine-popup')
     const input = part<HTMLInputElement>('.dw-engine-input', dialog)
     const where = part<HTMLElement>('.dw-engine-where', dialog)
     const hint = part<HTMLElement>('.dw-engine-hint', dialog)
     if (state.unavailable !== undefined || state.hostId === undefined) {
-      where.textContent = state.unavailable ? localizeWorkerMessage(state.unavailable, locale) : m.engineLocalDefault
+      where.textContent = state.unavailable ? state.unavailable : m.engineLocalDefault
       input.value = ''
       input.disabled = true
       hint.textContent = ''
@@ -1038,7 +1014,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
   }
 
   const renderSshPopup = (sources: SshSource[] | null, error?: string): void => {
-    const m = messages(locale)
+    const m = messages()
     const dialog = part<HTMLElement>('.dw-ssh-popup')
     const list = part<HTMLElement>('.dw-ssh-list', dialog)
     list.replaceChildren()
@@ -1054,7 +1030,7 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
         sources.forEach((src, index) => {
           const item = el('div', 'dw-ssh-item')
           const meta = el('div', 'dw-ssh-item-meta')
-          meta.append(el('div', 'dw-ssh-item-title', localizeSshLabel(src.label, locale)))
+          meta.append(el('div', 'dw-ssh-item-title', src.label))
           const isOrcaEnv = src.transport === 'orca-env' || src.source === 'orca'
           const targetText = isOrcaEnv
             ? `${m.sshTagOrca} · ${src.environment ?? src.host} · ${src.path}`
@@ -1078,51 +1054,15 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
     dialog.classList.remove('dw-hidden')
   }
 
-  const setLocale = (next: Locale): void => {
-    if (next === locale) return
-    locale = next
-    noticed = null
-    applyStaticLocale()
-    treeKey = ''
-    resultKey = ''
-    if (last) {
-      renderTree(last)
-      renderSideNote(last)
-      renderStatus(last)
-      renderResult(last)
-    } else if (inspecting) {
-      result.replaceChildren()
-      renderInspect(inspecting.file, inspecting.answer)
-    } else if (banner) {
-      result.replaceChildren()
-      renderBanner(banner)
-    }
-    if (!part<HTMLElement>('.dw-engine-popup').classList.contains('dw-hidden') && lastEngineState) {
-      renderEnginePopup(lastEngineState, false)
-    }
-    if (!part<HTMLElement>('.dw-ssh-popup').classList.contains('dw-hidden') && lastSshArg) {
-      renderSshPopup(lastSshArg.sources, lastSshArg.error)
-    }
-    if (!popup.classList.contains('dw-hidden') && lastDetailSource) {
-      const updated = cellDetail(lastDetailSource.column, lastDetailSource.text, locale)
-      part<HTMLElement>('.dw-popup-title', popup).textContent = updated.title
-      part<HTMLElement>('.dw-popup-body', popup).textContent = updated.body
-    }
-  }
-
   // Paint initial static labels immediately.
-  applyStaticLocale()
+  applyStaticLabels()
 
   // ---------- events ----------
   root.addEventListener('click', (event) => {
     const acted = target(event, '[data-act]')
     if (!acted) return
     const act = acted.dataset.act
-    if (act === 'set-lang' && (acted.dataset.lang === 'zh' || acted.dataset.lang === 'en')) {
-      const next = acted.dataset.lang
-      setLocale(next)
-      actions.setLanguage?.(next)
-    } else if (act === 'run') actions.run()
+    if (act === 'run') actions.run()
     else if (act === 'cancel') actions.cancel()
     else if (act === 'save-sql') actions.saveSql?.()
     else if (act === 'inspect-active') {
@@ -1370,10 +1310,6 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
   return {
     root,
     editorHost,
-    get locale(): Locale {
-      return locale
-    },
-    setLocale,
     render,
     notice(message: string): void {
       noticed = message
@@ -1431,9 +1367,8 @@ export function createView(actions: ViewActions, options: { pageSize: number; lo
         badge.classList.add('dw-hidden')
         text.textContent = ''
       } else {
-        const localized = localizeSshLabel(label, locale)
-        text.textContent = `${messages(locale).remoteBadgePrefix}: ${localized}`
-        text.title = localized
+        text.textContent = `${messages().remoteBadgePrefix}: ${label}`
+        text.title = label
         badge.classList.remove('dw-hidden')
       }
     }

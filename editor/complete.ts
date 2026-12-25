@@ -3,7 +3,7 @@
 // user types a letter (unless explicitly invoked with Ctrl+Space), so spaces, newlines, numbers
 // and punctuation never trigger an unwanted popup.
 
-import { messages, type Locale } from './i18n'
+import { messages } from './i18n'
 
 export interface CompletionItem {
   /** What the popup shows. */
@@ -26,8 +26,6 @@ export interface CompletionContext {
   files: string[]
   /** Columns of the result on show, when there is one. */
   columns: string[]
-  /** Active UI locale for item detail badges; defaults to `'zh'`. */
-  locale?: Locale
 }
 
 export interface CompletionOptions {
@@ -169,7 +167,7 @@ export function completionsAt(
   if (inComment(text, cursor)) return null
 
   const explicit = options.explicit === true
-  const m = messages(context.locale ?? 'zh')
+  const m = messages()
 
   // Avoid auto-popping in the middle of an existing identifier word while editing.
   if (!explicit && cursor < text.length && isIdentCharacter(text[cursor])) return null

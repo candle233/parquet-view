@@ -1,5 +1,5 @@
-// Exercises editor/view.ts in Node without a browser: verifies bilingual Chinese / English
-// rendering and live switching via the toolbar toggle and view.setLocale().
+// Exercises editor/view.ts in Node without a browser: verifies English rendering of the
+// query editor and data-file views.
 import { assert, test } from 'orca/testing'
 import type { Snapshot } from './controller'
 import { createView, type ViewActions } from './view'
@@ -313,16 +313,15 @@ const sampleSnapshot = (): Snapshot => ({
   }
 })
 
-test('query editor view renders Chinese by default and switches live to English via toolbar switcher', () => {
+test('query editor view renders in English', () => {
   installMiniDom()
-  const changes: string[] = []
-  const view = createView(noopActions({ setLanguage: (lang) => changes.push(lang) }), { pageSize: 100, locale: 'zh' })
+  const view = createView(noopActions(), { pageSize: 100 })
   view.render(sampleSnapshot())
   view.showEngine({ hostId: 'ssh:prod', engine: '/usr/bin/duckdb', from: 'setting' })
   view.showSsh([
     {
       id: 's1',
-      label: 'prod (已连接)',
+      label: 'prod (connected)',
       host: '192.0.2.10',
       path: '/data',
       source: 'orca',
@@ -333,46 +332,24 @@ test('query editor view renders Chinese by default and switches live to English 
   ])
 
   const root = view.root as unknown as MiniElement
-  const zhText = root.fullText()
-  assert.match(zhText, /数据文件/)
-  assert.match(zhText, /运行/)
-  assert.match(zhText, /自动 LIMIT/)
-  assert.match(zhText, /复制本页/)
-  assert.match(zhText, /列筛选：/)
-  assert.match(zhText, /1,000 行 · 2 列 · 18 ms · wasm 引擎/)
-  assert.match(zhText, /第 1–1 行，共 1,000 行/)
-  assert.match(zhText, /prod \(已连接\)/)
-
-  // Click EN button in toolbar.
-  const enButton = root.querySelector('[data-lang="en"]')!
-  assert.ok(enButton, 'EN language button is present in toolbar')
-  enButton.click()
-  assert.equal(view.locale, 'en')
-  assert.deepEqual(changes, ['en'])
-
-  const enText = root.fullText()
-  assert.match(enText, /Data Files/)
-  assert.match(enText, /Run/)
-  assert.match(enText, /Auto LIMIT/)
-  assert.match(enText, /Copy page/)
-  assert.match(enText, /Filters:/)
-  assert.match(enText, /1,000 rows · 2 cols · 18 ms · wasm engine/)
-  assert.match(enText, /Rows 1–1 of 1,000/)
-  assert.match(enText, /Next batch \(\+1,000\)/)
-  assert.match(enText, /This workspace is on ssh:prod/)
-  assert.match(enText, /prod \(connected\)/)
+  const text = root.fullText()
+  assert.match(text, /Data Files/)
+  assert.match(text, /Run/)
+  assert.match(text, /Auto LIMIT/)
+  assert.match(text, /Copy page/)
+  assert.match(text, /Filters:/)
+  assert.match(text, /1,000 rows · 2 cols · 18 ms · wasm engine/)
+  assert.match(text, /Rows 1–1 of 1,000/)
+  assert.match(text, /Next batch \(\+1,000\)/)
+  assert.match(text, /This workspace is on ssh:prod/)
+  assert.match(text, /prod \(connected\)/)
   assert.equal(root.querySelector('.dw-filter')!.placeholder, 'Filter files')
   assert.equal(root.querySelector('.dw-search')!.placeholder, 'Search all result rows')
   assert.match(root.querySelector('.dw-sort')!.title, /Sort by region/)
-
-  // Switch back to Chinese via view.setLocale('zh').
-  view.setLocale('zh')
-  assert.equal(view.locale, 'zh')
-  assert.equal(root.querySelector('.dw-filter')!.placeholder, '筛选文件')
-  assert.match(root.querySelector('.dw-sort')!.title, /按 region 排序/)
+  assert.equal(root.querySelector('.dw-lang-switch'), null)
 })
 
-test('data-file mode exposes Save SQL, File Info, active tree row highlight, and bilingual contextual banners', () => {
+test('data-file mode exposes Save SQL, File Info, active tree row highlight, and English contextual banners', () => {
   installMiniDom()
   let saveClicks = 0
   const inspected: string[] = []
@@ -383,13 +360,13 @@ test('data-file mode exposes Save SQL, File Info, active tree row highlight, and
       saveSql: () => saveClicks++,
       inspect: (file) => inspected.push(file.path)
     }),
-    { pageSize: 100, locale: 'zh' }
+    { pageSize: 100 }
   )
   const root = view.root as unknown as MiniElement
   const saveBtn = root.querySelector('.dw-save-sql')!
   const fileInfoBtn = root.querySelector('.dw-file-info')!
   assert.equal(saveBtn.classList.contains('dw-hidden'), false)
-  assert.equal(saveBtn.textContent, '保存 SQL')
+  assert.equal(saveBtn.textContent, 'Save SQL')
   assert.equal(fileInfoBtn.classList.contains('dw-hidden'), true)
 
   saveBtn.click()
@@ -404,16 +381,13 @@ test('data-file mode exposes Save SQL, File Info, active tree row highlight, and
   }
   view.render(idleSnap)
 
-  // Conflict banner renders choices and switches live to English.
+  // Conflict banner renders choices and picking one opens that file.
   view.setBanner({
     kind: 'conflict',
     matches: ['a/sales.parquet', 'b/sales.parquet'],
     bytes: 4096,
     pick: (p) => pickedConflicts.push(p)
   })
-  assert.match(root.fullText(), /有多个文件匹配/)
-  view.setLocale('en')
-  assert.equal(saveBtn.textContent, 'Save SQL')
   assert.match(root.fullText(), /Multiple files match/)
   const choiceBtn = root.all().find((n) => n.tagName === 'button' && n.textContent === 'b/sales.parquet')!
   assert.ok(choiceBtn)
@@ -421,7 +395,7 @@ test('data-file mode exposes Save SQL, File Info, active tree row highlight, and
   assert.deepEqual(pickedConflicts, ['b/sales.parquet'])
 
   // Error banner renders Retry button.
-  view.setBanner({ kind: 'error', message: '读取结构与元数据超时（超过 15 秒），请点击重试。', retry: () => retried++ })
+  view.setBanner({ kind: 'error', message: 'Reading schema and metadata timed out (over 15s). Click Retry.', retry: () => retried++ })
   assert.match(root.fullText(), /Reading schema and metadata timed out/)
   const retryBtn = root.all().find((n) => n.tagName === 'button' && n.textContent === 'Retry')!
   assert.ok(retryBtn)
@@ -456,7 +430,7 @@ test('remote server dialog connects via Orca environment or direct SSH with opti
           path: input.path
         })
     }),
-    { pageSize: 100, locale: 'zh' }
+    { pageSize: 100 }
   )
   view.showSsh([
     {
@@ -472,9 +446,9 @@ test('remote server dialog connects via Orca environment or direct SSH with opti
   ])
   const root = view.root as unknown as MiniElement
   const dialogText = root.fullText()
-  assert.match(dialogText, /Orca 环境/)
-  assert.match(dialogText, /私钥路径（可选）/)
-  assert.equal(/SSH配置/.test(dialogText), false)
+  assert.match(dialogText, /Orca Env/)
+  assert.match(dialogText, /Private key path \(optional\)/)
+  assert.equal(/SSH config/i.test(dialogText), false)
 
   // Clicking Connect on the discovered Orca environment forwards transport: 'orca-env' and environment.
   const pickBtn = root.querySelector('[data-act="ssh-pick"]')!
@@ -502,9 +476,7 @@ test('remote server dialog connects via Orca environment or direct SSH with opti
     path: '/srv/lake'
   })
 
-  // Sidebar badge switches cleanly between Chinese and English.
-  view.setSshBanner('192.0.2.10 (已连接)')
-  assert.equal(root.querySelector('.dw-ssh-badge-text')!.textContent, '远端: 192.0.2.10 (已连接)')
-  view.setLocale('en')
+  // Sidebar badge shows the English remote label.
+  view.setSshBanner('192.0.2.10 (connected)')
   assert.equal(root.querySelector('.dw-ssh-badge-text')!.textContent, 'Remote: 192.0.2.10 (connected)')
 })

@@ -276,10 +276,10 @@ export class RemoteEngine implements SqlEngine {
     const sumSql = `SUMMARIZE SELECT * FROM (${stored.query}) AS "__dw_sum"`
     const shapeScript = [stored.prefix, ROWS_MODE, `SELECT ${rowObjectOf(['#1'])} FROM (DESCRIBE ${sumSql}) AS "__dw_shape";`].join('\n')
     const names = parseRows(await this.ask(owner, folder, shapeScript)).map(({ row }) => String(row[0] ?? ''))
-    if (names.length === 0) return { title: '统计摘要', columns: [], rows: [] }
+    if (names.length === 0) return { title: 'Summary Statistics', columns: [], rows: [] }
     const refs = names.map((_n, at) => `#${String(at + 1)}`)
     const printed = parseRows(await this.ask(owner, folder, `${stored.prefix}\n${ROWS_MODE}\nSELECT ${rowObjectOf(refs)} FROM (${sumSql}) AS "__dw_src" LIMIT 5000;`))
-    return { title: '统计摘要', columns: names, rows: printed.map(({ row }) => row.map(cellOf)) }
+    return { title: 'Summary Statistics', columns: names, rows: printed.map(({ row }) => row.map(cellOf)) }
   }
 
   /** The files of the workspace on the other machine, in the shape the local listing has. */

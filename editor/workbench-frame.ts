@@ -5,15 +5,13 @@ import { attachCompletions } from './completer'
 import { QueryClient } from './controller'
 import { cellDetail } from './detail'
 import { formatBytes, insertSqlFor, pageToCsv, pageToJson, pageToTsv, previewSqlFor } from './format'
-import { localizeSshLabel, messages, resolveLocale, type Locale } from './i18n'
+import { messages } from './i18n'
 import { installStyles } from './styles'
 import { createView, type PageExportFormat, type View } from './view'
 import type { DataFile, ExportFormat, ExportPlan, InspectOutput, SaveSshProfileInput } from '../src/protocol'
 
 /** Where the editor keeps the automatic-limit switch between documents. */
 const AUTO_LIMIT_KEY = 'autoLimit'
-/** Fallback storage key for UI language if settings.set is unavailable. */
-const LANGUAGE_KEY = 'language'
 
 const isDark = (): boolean => document.documentElement.classList.contains('dark')
 
@@ -22,13 +20,13 @@ const syncColorScheme = (dark: boolean): void => {
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
 }
 
-const syncDocLang = (locale: Locale): void => {
-  document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en'
+const syncDocLang = (): void => {
+  document.documentElement.lang = 'en'
 }
 
 /** Puts text on the clipboard, and says how it went in the status line. */
-async function copyText(text: string, view: { notice(message: string): void }, locale: Locale): Promise<void> {
-  const m = messages(locale)
+async function copyText(text: string, view: { notice(message: string): void }): Promise<void> {
+  const m = messages()
   try {
     await navigator.clipboard.writeText(text)
     view.notice(m.noticeCopied)
@@ -58,7 +56,6 @@ export interface MountedWorkbench {
   readonly view: View
   readonly editor: AceEditor
   readonly client: QueryClient
-  getLocale(): Locale
   getWorkspaceId(): string | null
   setWorkspaceId(id: string | null): void
   setLastFocusedId(id: string | null): void
@@ -83,15 +80,7 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
   syncColorScheme(isDark())
 
   const settings = await orca.settings.get().catch((): Record<string, unknown> => ({}))
-  const storedLang =
-    settings.language === undefined || settings.language === 'auto'
-      ? await orca.storage.get(LANGUAGE_KEY).catch(() => null)
-      : null
-  let locale: Locale = resolveLocale(
-    settings.language === 'zh' || settings.language === 'en' ? settings.language : storedLang ?? settings.language,
-    orca.locale
-  )
-  syncDocLang(locale)
+  syncDocLang()
 
   const wanted = Number(settings.pageSize)
   const pageSize = Number.isInteger(wanted) && wanted >= 1 && wanted <= 5000 ? wanted : 100
@@ -143,7 +132,7 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
 
   /** Exports only the currently visible result page locally via Orca's save dialog. */
   const exportPage = async (format: PageExportFormat): Promise<void> => {
-    const m = messages(locale)
+    const m = messages()
     const page = client.snapshot.page.data
     if (!page) return
     if (!orca.files) {
@@ -190,7 +179,7 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
     if (workspaceId !== null && !workspaceId.startsWith('ssh-direct://')) localWorkspaceId = workspaceId
     workspaceId = id
     view.setSshBanner(label)
-    view.notice(messages(locale).noticeSwitchedSsh(localizeSshLabel(label, locale)))
+    view.notice(messages().noticeSwitchedSsh(label))
     void client.loadFiles(workspaceId)
   }
 
@@ -217,7 +206,7 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
 
   /** Writes the whole result to a file: in pieces for the save dialog, or where the worker put it. */
   const exportResult = async (format: ExportFormat): Promise<void> => {
-    const m = messages(locale)
+    const m = messages()
     const { runId } = client.snapshot
     if (runId === null) return
     let plan: ExportPlan
@@ -263,18 +252,6 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
     view.notice(saved.status === 'saved' ? m.noticeSavedFile(plan.suggestedName) : m.noticeSaveCancelled)
   }
 
-  const applyLanguage = (next: Locale, persist: boolean): void => {
-    locale = next
-    syncDocLang(locale)
-    view.setLocale(locale)
-    if (persist) {
-      void orca.settings
-        .set(LANGUAGE_KEY, next)
-        .then(() => orca.storage.delete(LANGUAGE_KEY).catch(() => undefined))
-        .catch(() => orca.storage.set(LANGUAGE_KEY, next).catch(() => undefined))
-    }
-  }
-
   const view = createView(
     {
       run: () => void run(),
@@ -303,9 +280,9 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
       },
       copy: () => {
         const page = client.snapshot.page.data
-        if (page) void copyText(pageToTsv(page), view, locale)
+        if (page) void copyText(pageToTsv(page), view)
       },
-      detail: (column, text) => view.showDetail(cellDetail(column, text, locale)),
+      detail: (column, text) => view.showDetail(cellDetail(column, text)),
       inspect: (file) => void inspect(file),
       closeInspect: () => view.closeInspect(),
       exportResult: (format) => void exportResult(format),
@@ -316,17 +293,17 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
         void orca.plugin
           .request('workbench.remoteEngine', { workspaceId })
           .then((state) => view.showEngine(state))
-          .catch((error: unknown) => view.notice(messages(locale).noticeEngineReadFailed(error instanceof Error ? error.message : String(error))))
+          .catch((error: unknown) => view.notice(messages().noticeEngineReadFailed(error instanceof Error ? error.message : String(error))))
       },
       saveEngine: (engine) => {
         void orca.plugin
           .request('workbench.setRemoteEngine', { workspaceId, engine })
           .then((state) => {
             view.showEngine(state)
-            const m = messages(locale)
+            const m = messages()
             view.notice(state.from === 'machine' ? m.noticeEngineSaved(state.engine) : m.noticeEngineReset)
           })
-          .catch((error: unknown) => view.notice(messages(locale).noticeEngineSaveFailed(error instanceof Error ? error.message : String(error))))
+          .catch((error: unknown) => view.notice(messages().noticeEngineSaveFailed(error instanceof Error ? error.message : String(error))))
       },
       openSsh: () => void refreshSshModal(),
       connectSsh: (input) => {
@@ -342,18 +319,18 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
         void orca.plugin
           .request('workbench.saveSshProfile', input)
           .then(({ profile, workspaceId: id }) => switchToSsh(id, profile.label))
-          .catch((error: unknown) => view.notice(messages(locale).noticeSshSaveFailed(error instanceof Error ? error.message : String(error))))
+          .catch((error: unknown) => view.notice(messages().noticeSshSaveFailed(error instanceof Error ? error.message : String(error))))
       },
       deleteSsh: (id) => {
         void orca.plugin
           .request('workbench.deleteSshProfile', { id })
           .then(() => refreshSshModal())
-          .catch((error: unknown) => view.notice(messages(locale).noticeSshDeleteFailed(error instanceof Error ? error.message : String(error))))
+          .catch((error: unknown) => view.notice(messages().noticeSshDeleteFailed(error instanceof Error ? error.message : String(error))))
       },
       backToLocal: () => {
         view.setSshBanner(null)
         workspaceId = localWorkspaceId
-        view.notice(messages(locale).noticeBackLocal)
+        view.notice(messages().noticeBackLocal)
         void client.loadFiles(workspaceId)
       },
       chooseWorkspace: (id) => {
@@ -363,32 +340,10 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
         void client.loadFiles(id)
       },
       ...(options.saveSql ? { saveSql: () => void options.saveSql?.(editor.getValue()) } : {}),
-      setLanguage: (next) => applyLanguage(next, true)
     },
-    { pageSize, locale }
+    { pageSize }
   )
   document.body.append(view.root)
-
-  // Stay in sync when language changes in Orca Settings or in another open editor tab.
-  orca.settings.onDidChange(({ key }) => {
-    if (key !== LANGUAGE_KEY) return
-    void orca.settings
-      .get(LANGUAGE_KEY)
-      .then((value) => {
-        if (value === 'auto') void orca.storage.delete(LANGUAGE_KEY).catch(() => undefined)
-        applyLanguage(resolveLocale(value, orca.locale), false)
-      })
-      .catch(() => undefined)
-  })
-  orca.storage.onDidChange(({ key }) => {
-    if (key !== LANGUAGE_KEY) return
-    void orca.storage
-      .get(LANGUAGE_KEY)
-      .then((value) => {
-        if (value === 'zh' || value === 'en') applyLanguage(value, false)
-      })
-      .catch(() => undefined)
-  })
 
   const editor = createSqlEditor(view.editorHost, { dark: isDark(), run: () => void run() })
   editor.setValue(options.initialSql ?? '', -1)
@@ -401,7 +356,7 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
     context: () => {
       for (const name of client.snapshot.page.data?.columns ?? []) columnsSeen.add(name)
       for (const column of client.snapshot.schema?.columns ?? []) columnsSeen.add(column.name)
-      return { files: client.snapshot.files.map((file) => file.path), columns: [...columnsSeen], locale }
+      return { files: client.snapshot.files.map((file) => file.path), columns: [...columnsSeen] }
     }
   })
 
@@ -439,7 +394,6 @@ export async function mountWorkbench(options: WorkbenchMountOptions = {}): Promi
     view,
     editor,
     client,
-    getLocale: () => locale,
     getWorkspaceId: () => workspaceId,
     setWorkspaceId: (id) => {
       workspaceId = id

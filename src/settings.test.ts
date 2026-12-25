@@ -8,7 +8,6 @@ const MANIFEST = fileURLToPath(new URL('../orca-plugin.json', import.meta.url))
 
 test('reads the defaults when nothing is set', () => {
   assert.deepEqual(readSettings({}), {
-    language: 'auto',
     autoLimit: true,
     defaultLimit: 1000,
     pageSize: 100,
@@ -24,7 +23,6 @@ test('reads the defaults when nothing is set', () => {
 test('keeps only values of the right type, and clamps numbers into range', () => {
   assert.deepEqual(
     readSettings({
-      language: 'en',
       autoLimit: 'no',
       defaultLimit: 'lots',
       pageSize: -5,
@@ -36,7 +34,6 @@ test('keeps only values of the right type, and clamps numbers into range', () =>
       unrelated: true
     }),
     {
-      language: 'en',
       autoLimit: true,
       defaultLimit: 1000,
       pageSize: 1,
@@ -48,8 +45,6 @@ test('keeps only values of the right type, and clamps numbers into range', () =>
       exportDirectory: 'C:\\out'
     }
   )
-  assert.equal(readSettings({ language: 'zh' }).language, 'zh')
-  assert.equal(readSettings({ language: 'fr' }).language, 'auto')
 })
 
 test('clamps the limit and the page size to what a result can hold', () => {
@@ -72,7 +67,7 @@ test('the zone is UTC in UTC mode and a named local zone otherwise', () => {
 
 test('declares the settings Orca shows with their defaults', () => {
   const keys = SETTINGS.map((setting) => setting.key)
-  assert.deepEqual(keys, ['language', 'autoLimit', 'defaultLimit', 'pageSize', 'dateTimeFormat', 'outputDateTimeFormatInUTC', 'engine', 'cliPath', 'remoteCliPath', 'exportDirectory'])
+  assert.deepEqual(keys, ['autoLimit', 'defaultLimit', 'pageSize', 'dateTimeFormat', 'outputDateTimeFormatInUTC', 'engine', 'cliPath', 'remoteCliPath', 'exportDirectory'])
   for (const setting of SETTINGS) {
     const read = readSettings({ [setting.key]: setting.default })
     const field = (setting.key === 'outputDateTimeFormatInUTC' ? 'utc' : setting.key) as keyof WorkbenchSettings
