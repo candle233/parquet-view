@@ -61,6 +61,9 @@ export function childRuntimes(options: ChildRuntimeLookup = {}): ChildRuntime[] 
   const platform = options.platform ?? process.platform
   const execPath = options.execPath ?? process.execPath
   const bun = options.bun ?? 'bun' in process.versions
+  // The paths this function inspects belong to the platform being simulated (tests run on any
+  // host), so pick the path flavour from `platform` rather than from the machine running it.
+  const pathFor = platform === 'win32' ? path.win32 : path.posix
   const found: ChildRuntime[] = []
   const add = (program: string | undefined, env?: Record<string, string>): void => {
     if (program === undefined || program.trim() === '' || found.some((runtime) => runtime.program === program)) return
@@ -77,13 +80,13 @@ export function childRuntimes(options: ChildRuntimeLookup = {}): ChildRuntime[] 
   if (configured) hostCandidates.push(configured)
   if (options.resourcesPath) {
     const resources = options.resourcesPath
-    if (platform === 'darwin') hostCandidates.push(path.join(path.dirname(path.dirname(resources)), 'MacOS', 'Orca'))
-    else for (const name of names) hostCandidates.push(path.join(path.dirname(resources), name))
+    if (platform === 'darwin') hostCandidates.push(pathFor.join(pathFor.dirname(pathFor.dirname(resources)), 'MacOS', 'Orca'))
+    else for (const name of names) hostCandidates.push(pathFor.join(pathFor.dirname(resources), name))
   }
-  let cwd = path.resolve(options.cwd ?? process.cwd())
+  let cwd = pathFor.resolve(options.cwd ?? process.cwd())
   for (let depth = 0; depth < 5; depth++) {
-    for (const name of names) hostCandidates.push(path.join(cwd, name))
-    const parent = path.dirname(cwd)
+    for (const name of names) hostCandidates.push(pathFor.join(cwd, name))
+    const parent = pathFor.dirname(cwd)
     if (parent === cwd) break
     cwd = parent
   }
